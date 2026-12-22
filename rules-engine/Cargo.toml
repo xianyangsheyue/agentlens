@@ -1,0 +1,12 @@
+[package]
+name = "agentlens-rules-engine"
+version = "0.1.0"
+edition = "2024"
+description = "Deterministic audit rules engine and concurrent replay kernel for AgentLens"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "json"] }

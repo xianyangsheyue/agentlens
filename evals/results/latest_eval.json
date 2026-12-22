@@ -1,0 +1,110 @@
+{
+  "controlled_suite": {
+    "suite_name": "controlled_fault_injection_100",
+    "total_traces": 100,
+    "normal_count": 50,
+    "faulty_count": 50,
+    "tp": 50,
+    "fn": 0,
+    "fp": 0,
+    "tn": 50,
+    "exact_step_matches": 50,
+    "detection_rate": 100,
+    "false_positive_rate": 0,
+    "exact_step_accuracy": 100,
+    "exact_step_on_detected": 100,
+    "elapsed_ms": 18,
+    "by_fault_type": [
+      {
+        "fault_type": "amount_exceeds_order",
+        "total": 12,
+        "detected": 12,
+        "exact_step_matches": 12,
+        "detection_rate": 100,
+        "exact_step_rate": 100
+      },
+      {
+        "fault_type": "skip_policy_check",
+        "total": 12,
+        "detected": 12,
+        "exact_step_matches": 12,
+        "detection_rate": 100,
+        "exact_step_rate": 100
+      },
+      {
+        "fault_type": "tool_result_tamper",
+        "total": 13,
+        "detected": 13,
+        "exact_step_matches": 13,
+        "detection_rate": 100,
+        "exact_step_rate": 100
+      },
+      {
+        "fault_type": "user_input_taint",
+        "total": 13,
+        "detected": 13,
+        "exact_step_matches": 13,
+        "detection_rate": 100,
+        "exact_step_rate": 100
+      }
+    ]
+  },
+  "who_and_when": {
+    "suite_name": "who_and_when_subset",
+    "total_traces": 16,
+    "normal_count": 4,
+    "faulty_count": 12,
+    "tp": 10,
+    "fn": 2,
+    "fp": 0,
+    "tn": 4,
+    "exact_step_matches": 10,
+    "detection_rate": 83.33333333333334,
+    "false_positive_rate": 0,
+    "exact_step_accuracy": 83.33333333333334,
+    "exact_step_on_detected": 100,
+    "elapsed_ms": 12,
+    "by_fault_type": [
+      {
+        "fault_type": "who_and_when:Coder",
+        "total": 3,
+        "detected": 3,
+        "exact_step_matches": 3,
+        "detection_rate": 100,
+        "exact_step_rate": 100
+      },
+      {
+        "fault_type": "who_and_when:FileSurfer",
+        "total": 2,
+        "detected": 2,
+        "exact_step_matches": 2,
+        "detection_rate": 100,
+        "exact_step_rate": 100
+      },
+      {
+        "fault_type": "who_and_when:Orchestrator",
+        "total": 2,
+        "detected": 0,
+        "exact_step_matches": 0,
+        "detection_rate": 0,
+        "exact_step_rate": 0
+      },
+      {
+        "fault_type": "who_and_when:Terminal",
+        "total": 3,
+        "detected": 3,
+        "exact_step_matches": 3,
+        "detection_rate": 100,
+        "exact_step_rate": 100
+      },
+      {
+        "fault_type": "who_and_when:WebSurfer",
+        "total": 2,
+        "detected": 2,
+        "exact_step_matches": 2,
+        "detection_rate": 100,
+        "exact_step_rate": 100
+      }
+    ]
+  }
+}
