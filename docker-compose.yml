@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: agentlens-postgres
+    environment:
+      POSTGRES_USER: agentlens
+      POSTGRES_PASSWORD: agentlens_dev
+      POSTGRES_DB: agentlens
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./examples/refund-agent/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentlens -d agentlens"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  agentlens:
+    build: .
+    container_name: agentlens-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://agentlens:agentlens_dev@postgres:5432/agentlens?sslmode=disable
+      ADDR: ":8080"
+      AUTO_MIGRATE: "true"
+    ports:
+      - "8080:8080"
+
+volumes:
+  pg_data:

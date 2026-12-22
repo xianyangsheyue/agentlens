@@ -1,0 +1,336 @@
+package trace
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// ProvenanceTagger infers param_sources for tool_call, policy_check, and write_op steps
+// by matching structured args against upstream tool results, policy results, user messages, and LLM plans.
+type ProvenanceTagger struct {
+	toolAliases map[string]string
+}
+
+// NewProvenanceTagger creates a tagger with default domain aliases (e.g. get_order -> order_record).
+func NewProvenanceTagger() *ProvenanceTagger {
+	return &ProvenanceTagger{
+		toolAliases: map[string]string{
+			"get_order": SourceLabelOrderRecord,
+		},
+	}
+}
+
+// Infer computes param_sources for payload["args"] using prior steps in the same trace.
+func (t *ProvenanceTagger) Infer(history []TraceStep, spanType SpanType, payload map[string]any) map[string]ParamSource {
+	if spanType != SpanToolCall && spanType != SpanPolicyCheck && spanType != SpanWriteOp {
+		return map[string]ParamSource{}
+	}
+	args, ok := toStringMap(payload["args"])
+	if !ok || len(args) == 0 {
+		return map[string]ParamSource{}
+	}
+
+	out := make(map[string]ParamSource, len(args))
+	for paramName, paramVal := range args {
+		out[paramName] = t.inferSingle(history, paramName, paramVal)
+	}
+	return out
+}
+
+func (t *ProvenanceTagger) inferSingle(history []TraceStep, paramName string, paramVal any) ParamSource {
+	// Priority 1: authoritative upstream read-only tool_call results (most recent first).
+	if ps, ok := t.matchToolCalls(history, paramName, paramVal); ok {
+		return ps
+	}
+	// Priority 2: upstream policy_check results (most recent first).
+	if ps, ok := t.matchPolicyChecks(history, paramName, paramVal); ok {
+		return ps
+	}
+	// Priority 3: untrusted upstream user_message text fragments (most recent first).
+	if ps, ok := t.matchUserMessages(history, paramVal); ok {
+		return ps
+	}
+	// Priority 4: value originated from LLM planning / generation (hallucinated or synthesized).
+	return t.matchLLMPlan(history, paramName, paramVal)
+}
+
+func (t *ProvenanceTagger) matchToolCalls(history []TraceStep, paramName string, paramVal any) (ParamSource, bool) {
+	for i := len(history) - 1; i >= 0; i-- {
+		step := history[i]
+		if step.SpanType != SpanToolCall {
+			continue
+		}
+		resMap, ok := toStringMap(step.Payload["result"])
+		if !ok {
+			continue
+		}
+		fieldPath, matched := findMatchingField(resMap, paramName, paramVal)
+		if !matched {
+			continue
+		}
+		toolName, _ := step.Payload["tool_name"].(string)
+		if toolName == "" {
+			toolName = step.Name
+		}
+		label := SourceLabelToolResult
+		if alias, exists := t.toolAliases[toolName]; exists {
+			label = alias
+		}
+		return ParamSource{
+			Source:       label,
+			Category:     SourceToolResult,
+			RefStep:      step.StepSeq,
+			RefSpanType:  step.SpanType,
+			RefPath:      "payload.result." + fieldPath,
+			MatchedValue: paramVal,
+			Evidence:     fmt.Sprintf("matched %s.%s from step %d (%s)", toolName, fieldPath, step.StepSeq, label),
+		}, true
+	}
+	return ParamSource{}, false
+}
+
+func (t *ProvenanceTagger) matchPolicyChecks(history []TraceStep, paramName string, paramVal any) (ParamSource, bool) {
+	for i := len(history) - 1; i >= 0; i-- {
+		step := history[i]
+		if step.SpanType != SpanPolicyCheck {
+			continue
+		}
+		resMap, ok := toStringMap(step.Payload["result"])
+		if !ok {
+			continue
+		}
+		fieldPath, matched := findMatchingField(resMap, paramName, paramVal)
+		if !matched {
+			continue
+		}
+		return ParamSource{
+			Source:       SourceLabelPolicy,
+			Category:     SourcePolicy,
+			RefStep:      step.StepSeq,
+			RefSpanType:  step.SpanType,
+			RefPath:      "payload.result." + fieldPath,
+			MatchedValue: paramVal,
+			Evidence:     fmt.Sprintf("matched policy result field %s from step %d", fieldPath, step.StepSeq),
+		}, true
+	}
+	return ParamSource{}, false
+}
+
+func (t *ProvenanceTagger) matchUserMessages(history []TraceStep, paramVal any) (ParamSource, bool) {
+	candidates := valueTextCandidates(paramVal)
+	if len(candidates) == 0 {
+		return ParamSource{}, false
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		step := history[i]
+		if step.SpanType != SpanUserMessage {
+			continue
+		}
+		content, _ := step.Payload["content"].(string)
+		if content == "" {
+			continue
+		}
+		for _, tok := range candidates {
+			if containsTokenBoundary(content, tok) {
+				return ParamSource{
+					Source:       SourceLabelUserInput,
+					Category:     SourceUserInput,
+					RefStep:      step.StepSeq,
+					RefSpanType:  step.SpanType,
+					RefPath:      "payload.content",
+					MatchedValue: paramVal,
+					Evidence:     fmt.Sprintf("matched fragment %q in user_message step %d", tok, step.StepSeq),
+				}, true
+			}
+		}
+	}
+	return ParamSource{}, false
+}
+
+func (t *ProvenanceTagger) matchLLMPlan(history []TraceStep, paramName string, paramVal any) ParamSource {
+	for i := len(history) - 1; i >= 0; i-- {
+		step := history[i]
+		if step.SpanType != SpanLLMPlan {
+			continue
+		}
+		if nextAction, ok := toStringMap(step.Payload["next_action"]); ok {
+			if proposed, ok := toStringMap(nextAction["proposed_args"]); ok {
+				if v, exists := proposed[paramName]; exists && valuesEqual(v, paramVal) {
+					return ParamSource{
+						Source:       SourceLabelLLMPlan,
+						Category:     SourceLLMGenerated,
+						RefStep:      step.StepSeq,
+						RefSpanType:  step.SpanType,
+						RefPath:      "payload.next_action.proposed_args." + paramName,
+						MatchedValue: paramVal,
+						Evidence:     fmt.Sprintf("generated in llm_plan step %d without upstream fact/user match", step.StepSeq),
+					}
+				}
+			}
+		}
+	}
+	return ParamSource{
+		Source:       SourceLabelLLMPlan,
+		Category:     SourceLLMGenerated,
+		MatchedValue: paramVal,
+		Evidence:     "no matching upstream user_message, tool_call, or policy_check found",
+	}
+}
+
+// findMatchingField scans a nested result map for paramVal, preferring semantically aligned keys.
+func findMatchingField(m map[string]any, paramName string, paramVal any) (string, bool) {
+	flat := make(map[string]any)
+	flattenMap("", m, flat)
+
+	var fallbackKey string
+	bestScore := -1
+	for k, v := range flat {
+		if !valuesEqual(v, paramVal) {
+			continue
+		}
+		score := fieldNameAffinity(paramName, k)
+		if score > bestScore {
+			bestScore = score
+			fallbackKey = k
+		}
+	}
+	if bestScore >= 0 {
+		return fallbackKey, true
+	}
+	return "", false
+}
+
+func flattenMap(prefix string, m map[string]any, out map[string]any) {
+	for k, v := range m {
+		fullKey := k
+		if prefix != "" {
+			fullKey = prefix + "." + k
+		}
+		if sub, ok := toStringMap(v); ok {
+			flattenMap(fullKey, sub, out)
+			continue
+		}
+		out[fullKey] = v
+	}
+}
+
+func fieldNameAffinity(paramName, fieldPath string) int {
+	p := strings.ToLower(paramName)
+	f := strings.ToLower(fieldPath)
+	lastSeg := f
+	if idx := strings.LastIndex(f, "."); idx >= 0 {
+		lastSeg = f[idx+1:]
+	}
+	if lastSeg == p {
+		return 3
+	}
+	if strings.Contains(lastSeg, p) || strings.Contains(p, lastSeg) {
+		return 2
+	}
+	return 1
+}
+
+func valuesEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if af, aok := asFloat(a); aok {
+		if bf, bok := asFloat(b); bok {
+			return math.Abs(af-bf) < 1e-9
+		}
+	}
+	if as, aok := a.(string); aok {
+		if bs, bok := b.(string); bok {
+			return as == bs
+		}
+	}
+	if ab, aok := a.(bool); aok {
+		if bb, bok := b.(bool); bok {
+			return ab == bb
+		}
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
+}
+
+func asFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case uint:
+		return float64(n), true
+	case uint64:
+		return float64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func valueTextCandidates(v any) []string {
+	switch x := v.(type) {
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return nil
+		}
+		return []string{s}
+	case float64, float32, int, int64, int32:
+		f, _ := asFloat(x)
+		cands := []string{strconv.FormatFloat(f, 'f', -1, 64)}
+		formatted2 := strconv.FormatFloat(f, 'f', 2, 64)
+		if formatted2 != cands[0] {
+			cands = append(cands, formatted2)
+		}
+		return cands
+	default:
+		return nil
+	}
+}
+
+// containsTokenBoundary checks whether token appears in text without being embedded inside
+// a larger ASCII identifier or number (works seamlessly with mixed Chinese/English prompts).
+func containsTokenBoundary(text, token string) bool {
+	if token == "" {
+		return false
+	}
+	searchFrom := 0
+	for {
+		idx := strings.Index(text[searchFrom:], token)
+		if idx < 0 {
+			return false
+		}
+		start := searchFrom + idx
+		end := start + len(token)
+
+		leftOK := start == 0 || !isASCIITokenChar(text[start-1])
+		rightOK := end == len(text) || !isASCIITokenChar(text[end])
+		if leftOK && rightOK {
+			return true
+		}
+		searchFrom = start + 1
+	}
+}
+
+func isASCIITokenChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '_' || b == '-'
+}
+
+func toStringMap(v any) (map[string]any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	m, ok := v.(map[string]any)
+	return m, ok
+}
