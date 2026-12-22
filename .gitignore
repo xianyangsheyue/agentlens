@@ -1,0 +1,23 @@
+# Binaries & build outputs
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+/rules-engine/target/
+
+# Env & local config
+.env
+.env.local
+/.agentlens/
+/evals/datasets/
+/evals/benchmarks/who_and_when/converted/
+/evals/benchmarks/who_and_when/official_raw/
+/evals/benchmarks/who_and_when/_hf_repo/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
