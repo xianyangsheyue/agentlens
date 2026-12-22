@@ -23,10 +23,11 @@ func runGate(ctx context.Context, cfg config.Config, args []string) {
 	message := fs.String("message", "", "Optional custom message for live gated execution")
 	failOn := fs.String("fail-on", "first_deviation", "Failure condition: first_deviation | any_violation")
 	rulesBin := fs.String("rules-bin", "", "Optional path to compiled agentlens-rules-engine binary")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL (empty uses local offline store)")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
 	asJSON := fs.Bool("json", false, "Print gate output as JSON")
 	_ = fs.Parse(args)
+	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
 
 	engine, err := audit.NewRustProcessEngine(*rulesBin)
 	if err != nil {
@@ -35,7 +36,7 @@ func runGate(ctx context.Context, cfg config.Config, args []string) {
 
 	// Mode 1: Live pre-write gated execution (proves refunds writes == 0 when hijacked!).
 	if *liveCase != "" || *message != "" {
-		runLiveGatedExecution(ctx, engine, *dsn, *storeFile, *liveCase, *message, *traceID, *failOn, *asJSON)
+		runLiveGatedExecution(ctx, engine, effectiveDSN, *storeFile, *liveCase, *message, *traceID, *failOn, *asJSON)
 		return
 	}
 
@@ -56,7 +57,7 @@ func runGate(ctx context.Context, cfg config.Config, args []string) {
 		if *traceID == "" {
 			log.Fatal("gate requires --trace <id>, --trace-file <path>, or --case normal|injected")
 		}
-		st = openCLIStore(ctx, *dsn, *storeFile)
+		st = openCLIStore(ctx, effectiveDSN, *storeFile)
 		defer st.Close()
 		tr, err = st.GetTrace(ctx, *traceID)
 		if err != nil {

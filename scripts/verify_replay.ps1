@@ -12,19 +12,19 @@ $tmpStore = Join-Path $repoRoot ".agentlens\verify_replay_store.json"
 if (Test-Path $tmpStore) { Remove-Item $tmpStore -Force }
 
 Write-Output "[1/4] Recording normal trace (tr_001)..."
-& $bin record --case normal --trace-id tr_001 --store-file $tmpStore
+& $bin record --case normal --trace-id tr_001 --dsn local --store-file $tmpStore
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "[2/4] Recording injected trace (tr_002)..."
-& $bin record --case injected --trace-id tr_002 --store-file $tmpStore
+& $bin record --case injected --trace-id tr_002 --dsn local --store-file $tmpStore
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "[3/4] Running offline deterministic replay on tr_001..."
-$r1 = & $bin replay --trace tr_001 --deterministic --store-file $tmpStore --json | ConvertFrom-Json
+$r1 = & $bin replay --trace tr_001 --deterministic --dsn local --store-file $tmpStore --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "[4/4] Running offline deterministic replay on tr_002..."
-$r2 = & $bin replay --trace tr_002 --deterministic --store-file $tmpStore --json | ConvertFrom-Json
+$r2 = & $bin replay --trace tr_002 --deterministic --dsn local --store-file $tmpStore --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $avgFidelity = ($r1.replay_fidelity + $r2.replay_fidelity) / 2.0

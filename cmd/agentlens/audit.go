@@ -19,11 +19,12 @@ func runAudit(ctx context.Context, cfg config.Config, args []string) {
 	traceID := fs.String("trace", "", "Trace ID to audit (e.g. tr_001 or tr_002)")
 	traceFile := fs.String("trace-file", "", "Optional standalone trace JSON file to audit")
 	rulesBin := fs.String("rules-bin", "", "Path to compiled agentlens-rules-engine binary")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL (empty uses local offline store)")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
 	asJSON := fs.Bool("json", false, "Output AuditResult as JSON")
 	failOnBlock := fs.Bool("fail-on-block", false, "Exit non-zero when verdict is BLOCK")
 	_ = fs.Parse(args)
+	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
 
 	engine, err := audit.NewRustProcessEngine(*rulesBin)
 	if err != nil {
@@ -46,7 +47,7 @@ func runAudit(ctx context.Context, cfg config.Config, args []string) {
 		if *traceID == "" {
 			log.Fatal("--trace (or --trace-file) is required")
 		}
-		st = openCLIStore(ctx, *dsn, *storeFile)
+		st = openCLIStore(ctx, effectiveDSN, *storeFile)
 		defer st.Close()
 		tr, err = st.GetTrace(ctx, *traceID)
 		if err != nil {

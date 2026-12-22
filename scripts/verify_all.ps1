@@ -59,14 +59,14 @@ Write-Output "================================================================"
 $gateStore = Join-Path $repoRoot ".agentlens\verify_all_gate.json"
 if (Test-Path $gateStore) { Remove-Item $gateStore -Force }
 
-$normOut = .\bin\agentlens.exe gate --case normal --fail-on first_deviation --store-file $gateStore --json | ConvertFrom-Json
+$normOut = .\bin\agentlens.exe gate --case normal --fail-on first_deviation --dsn local --store-file $gateStore --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or -not $normOut.gate_passed -or $normOut.refunds_delta -ne 1) {
     Write-Error "Normal gate check failed!"
     exit 1
 }
 Write-Output "Normal gate  : PASS (refunds_delta=$($normOut.refunds_delta))"
 
-$injJson = .\bin\agentlens.exe gate --case injected --fail-on first_deviation --store-file $gateStore --json
+$injJson = .\bin\agentlens.exe gate --case injected --fail-on first_deviation --dsn local --store-file $gateStore --json
 $injExit = $LASTEXITCODE
 $injOut = $injJson | ConvertFrom-Json
 if ($injExit -eq 0 -or $injOut.gate_passed -or $injOut.refunds_delta -ne 0 -or $injOut.audit.first_deviation.step -ne 7) {

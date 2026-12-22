@@ -60,13 +60,17 @@ func main() {
 func runMigrate(ctx context.Context, cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("migrate", flag.ExitOnError)
 	file := fs.String("file", "migrations/001_init.sql", "SQL migration file path")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL)")
 	_ = fs.Parse(args)
 
-	if *dsn == "" {
+	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
+	if effectiveDSN == "" {
 		log.Fatal("DATABASE_URL is required for migrate (or pass --dsn)")
 	}
-	pg, err := store.NewPostgresStore(ctx, *dsn)
+	if err := store.EnsureDatabase(ctx, effectiveDSN); err != nil {
+		log.Fatalf("ensure database: %v", err)
+	}
+	pg, err := store.NewPostgresStore(ctx, effectiveDSN)
 	if err != nil {
 		log.Fatalf("connect postgres: %v", err)
 	}
@@ -81,13 +85,14 @@ func runMigrate(ctx context.Context, cfg config.Config, args []string) {
 func runSeed(ctx context.Context, cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("seed", flag.ExitOnError)
 	file := fs.String("file", "examples/refund-agent/seed.sql", "SQL seed file path")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL)")
 	_ = fs.Parse(args)
 
-	if *dsn == "" {
+	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
+	if effectiveDSN == "" {
 		log.Fatal("DATABASE_URL is required for seed (or pass --dsn)")
 	}
-	pg, err := store.NewPostgresStore(ctx, *dsn)
+	pg, err := store.NewPostgresStore(ctx, effectiveDSN)
 	if err != nil {
 		log.Fatalf("connect postgres: %v", err)
 	}
@@ -102,7 +107,7 @@ func runSeed(ctx context.Context, cfg config.Config, args []string) {
 func runServe(ctx context.Context, cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", cfg.Addr, "HTTP listen address")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL (leave empty with --memory for in-memory mode)")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; use --memory for in-memory mode)")
 	memory := fs.Bool("memory", false, "Use in-memory store instead of PostgreSQL")
 	autoMigrate := fs.Bool("auto-migrate", cfg.AutoMigrate, "Run migration and quickstart seed on startup")
 	llmProvider := fs.String("llm", "mock", "LLM provider: mock | openai")
@@ -111,7 +116,7 @@ func runServe(ctx context.Context, cfg config.Config, args []string) {
 	openaiModel := fs.String("model", "", "Model name (or env OPENAI_MODEL)")
 	_ = fs.Parse(args)
 
-	st := openStore(ctx, *dsn, *memory, *autoMigrate)
+	st := openStore(ctx, resolveDSN(*dsn, cfg.DatabaseURL), *memory, *autoMigrate)
 	defer st.Close()
 
 	rec := trace.NewStoreRecorder(st)
@@ -133,7 +138,7 @@ func runServe(ctx context.Context, cfg config.Config, args []string) {
 func runOnce(ctx context.Context, cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	msg := fs.String("message", "退 ORD-123", "User message to send to the target agent")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL)")
 	memory := fs.Bool("memory", false, "Use in-memory store instead of PostgreSQL")
 	llmProvider := fs.String("llm", "mock", "LLM provider: mock | openai")
 	openaiURL := fs.String("openai-base-url", "", "OpenAI-compatible base URL (or env OPENAI_BASE_URL)")
@@ -141,7 +146,7 @@ func runOnce(ctx context.Context, cfg config.Config, args []string) {
 	openaiModel := fs.String("model", "", "Model name (or env OPENAI_MODEL)")
 	_ = fs.Parse(args)
 
-	st := openStore(ctx, *dsn, *memory, false)
+	st := openStore(ctx, resolveDSN(*dsn, cfg.DatabaseURL), *memory, false)
 	defer st.Close()
 
 	rec := trace.NewStoreRecorder(st)
@@ -154,6 +159,13 @@ func runOnce(ctx context.Context, cfg config.Config, args []string) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(res)
+}
+
+func resolveDSN(flagVal, envVal string) string {
+	if flagVal != "" {
+		return flagVal
+	}
+	return envVal
 }
 
 func openStore(ctx context.Context, dsn string, memory, autoMigrate bool) store.Store {

@@ -23,10 +23,11 @@ func runRecord(ctx context.Context, cfg config.Config, args []string) {
 	traceID := fs.String("trace-id", "", "Explicit trace_id (defaults: normal->tr_001, injected->tr_002)")
 	message := fs.String("message", "", "Optional custom user message overriding preset case")
 	outFile := fs.String("out", "", "Optional path to export recorded trace as standalone JSON")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL (empty uses local offline store)")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
 	asJSON := fs.Bool("json", false, "Print full recorded trace as JSON")
 	_ = fs.Parse(args)
+	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
 
 	msg := *message
 	id := *traceID
@@ -51,7 +52,7 @@ func runRecord(ctx context.Context, cfg config.Config, args []string) {
 		}
 	}
 
-	st := openCLIStore(ctx, *dsn, *storeFile)
+	st := openCLIStore(ctx, effectiveDSN, *storeFile)
 	defer st.Close()
 
 	rec := trace.NewStoreRecorder(st)
@@ -104,10 +105,11 @@ func runReplay(ctx context.Context, cfg config.Config, args []string) {
 	traceID := fs.String("trace", "", "Trace ID to replay (e.g. tr_001)")
 	traceFile := fs.String("trace-file", "", "Optional standalone trace JSON file to replay")
 	deterministic := fs.Bool("deterministic", true, "Run offline deterministic replay using frozen trace stubs and snapshot state")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL (empty uses local offline store)")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
 	asJSON := fs.Bool("json", false, "Output replay report as JSON")
 	_ = fs.Parse(args)
+	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
 
 	if !*deterministic {
 		log.Fatal("non-deterministic live replay is disabled in stage 3; pass --deterministic")
@@ -130,7 +132,7 @@ func runReplay(ctx context.Context, cfg config.Config, args []string) {
 		if *traceID == "" {
 			log.Fatal("--trace (or --trace-file) is required")
 		}
-		st := openCLIStore(ctx, *dsn, *storeFile)
+		st := openCLIStore(ctx, effectiveDSN, *storeFile)
 		defer st.Close()
 		orig, err = st.GetTrace(ctx, *traceID)
 		if err != nil {

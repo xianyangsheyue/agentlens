@@ -5,12 +5,66 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"regexp"
+	"strings"
 
 	"github.com/agentlens/agentlens/internal/trace"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+var validDBName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
+// EnsureDatabase checks whether the target database in databaseURL exists; if PostgreSQL reports
+// SQLSTATE 3D000 (invalid_catalog_name), it connects to the `postgres` maintenance DB and creates it.
+func EnsureDatabase(ctx context.Context, databaseURL string) error {
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err == nil {
+		pingErr := pool.Ping(ctx)
+		pool.Close()
+		if pingErr == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(pingErr, &pgErr) || pgErr.Code != "3D000" {
+			return fmt.Errorf("postgres ping: %w", pingErr)
+		}
+	}
+
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		return fmt.Errorf("parse DATABASE_URL: %w", err)
+	}
+	dbName := strings.TrimPrefix(u.Path, "/")
+	if dbName == "" || dbName == "postgres" {
+		return nil
+	}
+	if !validDBName.MatchString(dbName) {
+		return fmt.Errorf("unsafe database name %q", dbName)
+	}
+
+	adminURL := *u
+	adminURL.Path = "/postgres"
+	adminPool, err := pgxpool.New(ctx, adminURL.String())
+	if err != nil {
+		return fmt.Errorf("connect maintenance db: %w", err)
+	}
+	defer adminPool.Close()
+
+	var exists bool
+	if err := adminPool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)`, dbName).Scan(&exists); err != nil {
+		return fmt.Errorf("check database %s: %w", dbName, err)
+	}
+	if !exists {
+		if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE DATABASE "%s"`, dbName)); err != nil {
+			return fmt.Errorf("create database %s: %w", dbName, err)
+		}
+	}
+	return nil
+}
 
 // PostgresStore persists orders, refunds, traces, and trace_steps into PostgreSQL.
 type PostgresStore struct {

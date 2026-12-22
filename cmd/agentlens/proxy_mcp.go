@@ -25,11 +25,11 @@ func runProxy(ctx context.Context, cfg config.Config, args []string) {
 	writeTools := fs.String("write-tools", "refund_order", "Comma-separated write_op tool names")
 	policyTools := fs.String("policy-tools", "check_refund_policy", "Comma-separated policy_check tool names")
 	rulesBin := fs.String("rules-bin", "", "Optional path to compiled agentlens-rules-engine binary")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL (empty uses local offline store)")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
 	_ = fs.Parse(args)
 
-	st := openCLIStore(ctx, *dsn, *storeFile)
+	st := openCLIStore(ctx, resolveDSN(*dsn, cfg.DatabaseURL), *storeFile)
 	defer st.Close()
 
 	var engine audit.Engine
@@ -65,11 +65,11 @@ func runProxy(ctx context.Context, cfg config.Config, args []string) {
 func runMCP(ctx context.Context, cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	rulesBin := fs.String("rules-bin", "", "Optional path to compiled agentlens-rules-engine binary")
-	dsn := fs.String("dsn", cfg.DatabaseURL, "PostgreSQL DATABASE_URL (empty uses local offline store)")
+	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
 	_ = fs.Parse(args)
 
-	st := openCLIStore(ctx, *dsn, *storeFile)
+	st := openCLIStore(ctx, resolveDSN(*dsn, cfg.DatabaseURL), *storeFile)
 	defer st.Close()
 
 	var engine audit.Engine

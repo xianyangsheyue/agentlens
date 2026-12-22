@@ -103,6 +103,7 @@ async fn main() {
             buf
         }
     };
+    let raw_json = raw_json.trim_start_matches('\u{feff}');
 
     if mode == "replay-batch" {
         let traces: Vec<Trace> = match serde_json::from_str(&raw_json) {
