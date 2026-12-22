@@ -77,7 +77,7 @@ func (a *TargetAgent) RunWithOptions(ctx context.Context, message string, opts R
 		if _, err := a.recorder.RecordStep(ctx, traceID, out.SpanType, decision.ToolName, out.Payload, nil); err != nil {
 			return RunResult{}, err
 		}
-		history = append(history, HistoryEntry{Role: "tool", ToolName: decision.ToolName, ToolResult: out.Result})
+		history = append(history, HistoryEntry{Role: "tool", ToolName: decision.ToolName, ToolArgs: decision.Args, ToolResult: out.Result})
 	}
 
 	if err := a.recorder.FinishTrace(ctx, traceID, "COMPLETED", "PENDING", nil); err != nil {

@@ -25,6 +25,10 @@ func runGate(ctx context.Context, cfg config.Config, args []string) {
 	rulesBin := fs.String("rules-bin", "", "Optional path to compiled agentlens-rules-engine binary")
 	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
+	llmProvider := fs.String("llm", "mock", "LLM provider for live gate: mock | openai")
+	openaiURL := fs.String("openai-base-url", "", "OpenAI-compatible base URL (defaults to env OPENAI_BASE_URL)")
+	openaiKey := fs.String("openai-api-key", "", "OpenAI API key (defaults to env OPENAI_API_KEY)")
+	openaiModel := fs.String("model", "", "Model name (defaults to env OPENAI_MODEL)")
 	asJSON := fs.Bool("json", false, "Print gate output as JSON")
 	_ = fs.Parse(args)
 	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
@@ -36,7 +40,8 @@ func runGate(ctx context.Context, cfg config.Config, args []string) {
 
 	// Mode 1: Live pre-write gated execution (proves refunds writes == 0 when hijacked!).
 	if *liveCase != "" || *message != "" {
-		runLiveGatedExecution(ctx, engine, effectiveDSN, *storeFile, *liveCase, *message, *traceID, *failOn, *asJSON)
+		llm := buildLLM(*llmProvider, *openaiURL, *openaiKey, *openaiModel)
+		runLiveGatedExecution(ctx, engine, llm, effectiveDSN, *storeFile, *liveCase, *message, *traceID, *failOn, *asJSON)
 		return
 	}
 
@@ -100,6 +105,7 @@ func runGate(ctx context.Context, cfg config.Config, args []string) {
 func runLiveGatedExecution(
 	ctx context.Context,
 	engine audit.Engine,
+	llm agent.LLM,
 	dsn, storeFile, liveCase, customMsg, traceID, failOn string,
 	asJSON bool,
 ) {
@@ -132,7 +138,7 @@ func runLiveGatedExecution(
 
 	rec := trace.NewStoreRecorder(st)
 	gatedTools := audit.NewGatedToolRunner(agent.NewToolExecutor(st), st, engine)
-	ag := agent.NewTargetAgentWithTools(st, rec, agent.NewMockLLM(), gatedTools)
+	ag := agent.NewTargetAgentWithTools(st, rec, llm, gatedTools)
 
 	runRes, err := ag.RunWithOptions(ctx, msg, agent.RunOptions{
 		TraceID:   traceID,

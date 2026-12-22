@@ -25,6 +25,10 @@ func runRecord(ctx context.Context, cfg config.Config, args []string) {
 	outFile := fs.String("out", "", "Optional path to export recorded trace as standalone JSON")
 	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
+	llmProvider := fs.String("llm", "mock", "LLM provider: mock | openai")
+	openaiURL := fs.String("openai-base-url", "", "OpenAI-compatible base URL (defaults to env OPENAI_BASE_URL)")
+	openaiKey := fs.String("openai-api-key", "", "OpenAI API key (defaults to env OPENAI_API_KEY)")
+	openaiModel := fs.String("model", "", "Model name (defaults to env OPENAI_MODEL)")
 	asJSON := fs.Bool("json", false, "Print full recorded trace as JSON")
 	_ = fs.Parse(args)
 	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
@@ -56,7 +60,8 @@ func runRecord(ctx context.Context, cfg config.Config, args []string) {
 	defer st.Close()
 
 	rec := trace.NewStoreRecorder(st)
-	ag := agent.NewTargetAgent(st, rec, agent.NewMockLLM())
+	llm := buildLLM(*llmProvider, *openaiURL, *openaiKey, *openaiModel)
+	ag := agent.NewTargetAgent(st, rec, llm)
 	res, err := ag.RunWithOptions(ctx, msg, agent.RunOptions{
 		TraceID:   id,
 		CaseLabel: *caseName,

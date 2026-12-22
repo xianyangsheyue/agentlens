@@ -11,6 +11,7 @@ type HistoryEntry struct {
 	Role       string
 	Content    string
 	ToolName   string
+	ToolArgs   map[string]any
 	ToolResult map[string]any
 }
 

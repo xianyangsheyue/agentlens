@@ -115,8 +115,14 @@ func (o *OpenAILLM) Plan(ctx context.Context, history []HistoryEntry) (PlanDecis
 		if h.Role == "tool" && h.ToolName != "" {
 			callIdx++
 			callID := fmt.Sprintf("call_%d", callIdx)
+			argsJSON := "{}"
+			if len(h.ToolArgs) > 0 {
+				if b, err := json.Marshal(h.ToolArgs); err == nil {
+					argsJSON = string(b)
+				}
+			}
 			resBytes, _ := json.Marshal(h.ToolResult)
-			// Reconstruct minimal assistant tool_call + tool response pair expected by OpenAI API.
+			// Reconstruct assistant tool_call + tool response pair expected by OpenAI-compatible APIs.
 			messages = append(messages,
 				chatMessage{
 					Role: "assistant",
@@ -125,7 +131,7 @@ func (o *OpenAILLM) Plan(ctx context.Context, history []HistoryEntry) (PlanDecis
 						Type: "function",
 						Function: openAIFunctionCall{
 							Name:      h.ToolName,
-							Arguments: "{}",
+							Arguments: argsJSON,
 						},
 					}},
 				},
