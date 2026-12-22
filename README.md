@@ -73,14 +73,14 @@ flowchart TB
 
 **Windows PowerShell：**
 ```powershell
-git clone <your-repo-url> agentlens
+git clone https://github.com/xianyangsheyue/agentlens.git
 cd agentlens
 .\scripts\verify_all.ps1
 ```
 
 **Linux / macOS：**
 ```bash
-git clone <your-repo-url> agentlens
+git clone https://github.com/xianyangsheyue/agentlens.git
 cd agentlens
 make verify
 ```
