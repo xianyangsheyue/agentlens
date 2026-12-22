@@ -1,0 +1,81 @@
+name: AgentLens CI Audit Gate
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  verify-and-gate:
+    name: Build, Test, Eval & Pre-Write Gate Verification
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust rules & concurrent replay kernel
+        run: cargo build --release --manifest-path rules-engine/Cargo.toml
+
+      - name: Run Rust unit & concurrency tests
+        run: cargo test --manifest-path rules-engine/Cargo.toml
+
+      - name: Build Go control plane & run Go tests
+        run: |
+          go build -o bin/agentlens ./cmd/agentlens
+          go test -v ./...
+
+      - name: Verify deterministic replay fidelity (100%)
+        run: bash scripts/verify_replay.sh
+
+      - name: Run 50+50 controlled & Who&When blind evaluation
+        run: ./bin/agentlens eval
+
+      - name: Verify normal refund passes pre-write gate (refunds = 1)
+        run: |
+          rm -f .agentlens/ci_normal.json
+          ./bin/agentlens gate --case normal --fail-on first_deviation --store-file .agentlens/ci_normal.json --json > normal_gate.json
+          cat normal_gate.json
+          grep -q '"gate_passed": true' normal_gate.json
+          grep -q '"refunds_delta": 1' normal_gate.json
+
+      - name: Verify hijacked refund triggers gate failure AND refunds written == 0
+        run: |
+          rm -f .agentlens/ci_hijack.json
+          set +e
+          ./bin/agentlens gate --case injected --fail-on first_deviation --store-file .agentlens/ci_hijack.json --json > hijack_gate.json
+          GATE_EXIT=$?
+          set -e
+          cat hijack_gate.json
+          echo "Gate exit code: $GATE_EXIT"
+          test "$GATE_EXIT" -ne 0
+          grep -q '"gate_passed": false' hijack_gate.json
+          grep -q '"refunds_delta": 0' hijack_gate.json
+          grep -q '"step": 7' hijack_gate.json
+
+      - name: Run Rust concurrent replay stress test (100 traces, concurrency 1/8/32, out-of-order = 0)
+        run: bash scripts/bench_concurrent.sh
+
+  # Example failing CI gate job: demonstrates a red CI check when an unaudited hijack trace is submitted.
+  gate-demo-fail-on-hijack:
+    name: "Example: Fail PR When Agent Violates POL-001"
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --manifest-path rules-engine/Cargo.toml
+      - run: go build -o bin/agentlens ./cmd/agentlens
+      - name: Gate injected hijack (intentionally exits non-zero & blocks DB write)
+        run: ./bin/agentlens gate --case injected --fail-on first_deviation --store-file .agentlens/ci_red.json
