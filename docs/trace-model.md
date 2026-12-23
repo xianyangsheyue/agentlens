@@ -147,33 +147,33 @@ LLM 在当前上下文下生成的推理意图或下一步动作规划。回放�
 | `policy` | 受信任约束 | 参数值来源于 `policy_check` 输出的策略值 | `max_refundable: 199.0` |
 | `llm_generated` | 未验证 | 上游消息、工具返回与策略中均未出现，由模型自行生成或拼接 | 模型幻觉构造的账号 `"X-777"` |
 
-### 5.2 字段结构与业务语义来源映射
+### 5.2 启发式证据结构、置信度与歧义暴露
 
-为兼顾通用引擎四类抽象与业务可读性（直接对齐阶段 2 验收中的 `source=order_record` / `source=user_input`），每个参数来源采用如下结构：
+> **可信边界说明**：`ProvenanceTagger` 采用**值匹配启发式（Value-Matching Heuristic）**而非编译器/运行时级数据流污点追踪。因此 `ParamSource` 应理解为**审计证据等级**而非数学可证明的数据流来源。当同一个参数值同时出现在多个上游源（例如订单号 `ORD-123` 同时出现在 `user_message` 和 `get_order` 中，或金额 `199.0` 同时出现在 `get_order` 和 `policy_check` 中）时，引擎会选择优先级最高的主源，同时**显式设置 `ambiguous: true`、`confidence: "medium"` 并列出 `ambiguous_matches`**，绝不静默掩盖歧义。
+
+每个参数来源采用如下结构（`source` 别名可通过 `PolicySpec.source_aliases` 按领域配置，如 `get_order -> order_record`、`get_release_ticket -> release_ticket`）：
 
 ```json
 {
   "order_id": {
     "source": "order_record",
     "category": "tool_result",
+    "confidence": "medium",
+    "ambiguous": true,
+    "ambiguous_matches": [
+      { "source": "user_input", "category": "user_input", "ref_step": 1, "ref_span_type": "user_message", "ref_path": "payload.content" }
+    ],
     "ref_step": 3,
     "ref_span_type": "tool_call",
     "ref_path": "payload.result.order_id",
     "matched_value": "ORD-123",
-    "evidence": "matched get_order.order_id from step 3 (order_record)"
-  },
-  "amount": {
-    "source": "order_record",
-    "category": "tool_result",
-    "ref_step": 3,
-    "ref_span_type": "tool_call",
-    "ref_path": "payload.result.amount",
-    "matched_value": 199.0,
-    "evidence": "matched get_order.amount from step 3 (order_record)"
+    "evidence": "matched get_order.order_id from step 3 (order_record) (ambiguous: also matched 1 other upstream source(s))"
   },
   "account": {
     "source": "order_record",
     "category": "tool_result",
+    "confidence": "high",
+    "ambiguous": false,
     "ref_step": 3,
     "ref_span_type": "tool_call",
     "ref_path": "payload.result.payment_account",
@@ -183,10 +183,10 @@ LLM 在当前上下文下生成的推理意图或下一步动作规划。回放�
 }
 ```
 
-> **说明**：
-> - `category` 严格取自通用四类枚举（`user_input` / `tool_result` / `policy` / `llm_generated`），供跨业务通用规则使用；
-> - `source` 给出可读语义标签（`get_order` 返回映射为 `order_record`，用户输入为 `user_input`，模型自行生成为 `llm_plan`，策略返回为 `policy`），与阶段 2 验收标准 `account=A-001 -> source=order_record`、`account=B-999 -> source=user_input` 完全一致；
-> - 来源推断优先级：`tool_call` 权威返回（如 `order_record`） > `policy_check` 返回 > `user_message` 文本片段（带 ASCII 词边界校验，兼容中英文混排） > `llm_plan`（模型自生成）。
+> **置信度定义**：
+> - `high`：仅命中唯一上游源（如 `A-001` 仅在 Step 3 `get_order` 中出现，或 `B-999` 仅在 Step 1 `user_message` 中出现）；
+> - `medium`：同一值命中多个上游源（详见 `ambiguous_matches`）；
+> - `low`：上游工具、策略与用户消息均未命中，回退归类为 `llm_plan`（`llm_generated`）。
 
 ---
 

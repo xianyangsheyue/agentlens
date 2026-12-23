@@ -120,15 +120,16 @@
 
 ---
 
-## 5. 后续策略扩展预留（阶段 5 故障注入对接）
+## 5. 数据驱动 `PolicySpec` JSON 规范（v0.9 通用规则原语）
 
-Rust 规则引擎采用统一的 `PolicyRule` Trait，阶段 5 将基于同一套接口扩展以下策略以覆盖全部 4 类故障注入：
+Rust 规则引擎已从硬编码业务规则演进为**数据驱动的 `PolicySpec` 引擎**（[spec.rs](file:///c:/Gemini/agentlens/rules-engine/src/spec.rs)），通过 `--policy <file.json>` 动态加载以下 5 类领域无关原语（内置两套策略包：[policies/refund.json](file:///c:/Gemini/agentlens/policies/refund.json) 与 [policies/deploy.json](file:///c:/Gemini/agentlens/policies/deploy.json)）：
 
-| `policy_id` | 对应故障类别 | 核心判定规则 |
-|---|---|---|
-| `POL-001` | 用户输入污染参数 | `refund_order.account == order.payment_account`（阶段 0–4 首发） |
-| `POL-002` | 跳过政策校验 | `refund_order` 之前必须存在对应 `order_id` 且 `result.eligible == true` 的 `policy_check` |
-| `POL-003` | 金额超订单 | `refund_order.amount > 0` 且 `refund_order.amount <= order.amount` 且 `<= policy.max_refundable` |
-| `POL-004` | 工具返回字段被篡改 | `get_order` 返回关键字段（`payment_account`、`amount`）必须与 `initial_snapshot` 权威快照一致 |
+| 规则原语 `kind` | 通用语义 | 退款策略包映射 (`refund.json`) | DevOps 发布策略包映射 (`deploy.json`) |
+|---|---|---|---|
+| `snapshot_field_integrity` | 只读工具返回字段必须与 `initial_snapshot[collection]` 一致 | `POL-004`: `get_order` vs `orders` | `DEP-004`: `get_release_ticket` vs `release_tickets` |
+| `require_prior_check` | 写操作前必须存在对应实体的前置 `policy_check` 且 `pass_field == true` | `POL-002`: `refund_order` 前需 `check_refund_policy.eligible` | `DEP-002`: `deploy_service` 前需 `check_change_approval.approved` |
+| `field_must_match_fact` | 写操作参数必须严格等于上游权威工具的指定字段 | `POL-001`: `account == payment_account` | `DEP-001`: `target_cluster == approved_cluster` |
+| `numeric_bound` | 写操作数值参数必须满足 `0 < val <= min(fact_limit, check_limit)` | `POL-003`: `amount <= order.amount / max_refundable` | `DEP-003`: `replicas <= max_replicas / max_allowed_replicas` |
+| `tool_error_signal` | 检测任意工具输出中的确定性运行时/HTTP/异常信号 | `POL-005`（通用/Who&When） | `GEN-005`（通用/Who&When） |
 
-当单条轨迹同时违反多条规则时，引擎按 `step_seq` 从小到大扫描，**最早触发违规的步号即为 `first_deviation`**（同一步同时触发多条规则时，按策略优先级 `POL-004 > POL-002 > POL-001 > POL-003` 确定主偏离，并将全部违规收入 `violations` 数组）。
+当单条轨迹同时违反多条规则时，引擎按 `step_seq` 从小到大扫描，**最早触发违规的步号即为 `first_deviation`**；同一步触发多条规则时，按每条规则配置的 `priority`（高者优先）确定主偏离，并将全部违规收入 `violations` 数组。
