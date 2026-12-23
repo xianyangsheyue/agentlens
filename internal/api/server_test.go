@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/agentlens/agentlens/internal/agent"
-	"github.com/agentlens/agentlens/internal/api"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/agent"
+	"github.com/xianyangsheyue/agentlens/internal/api"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 func TestPostRunEndpoint(t *testing.T) {

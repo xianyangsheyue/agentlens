@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agentlens/agentlens/internal/audit"
-	"github.com/agentlens/agentlens/internal/mcp"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/audit"
+	"github.com/xianyangsheyue/agentlens/internal/mcp"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 func TestMCPServer_InitializeListRecordReplayAudit(t *testing.T) {

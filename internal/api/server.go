@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/agentlens/agentlens/internal/agent"
-	"github.com/agentlens/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/agent"
+	"github.com/xianyangsheyue/agentlens/internal/store"
 )
 
 // Server exposes the Stage 1 Go HTTP control plane endpoints.

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // TargetAgent runs a minimal tool-calling loop and records every step via Recorder.

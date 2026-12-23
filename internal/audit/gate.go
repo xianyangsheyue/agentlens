@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/agentlens/agentlens/internal/agent"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/agent"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // GatedToolRunner wraps a ToolRunner and evaluates write_op actions against the Rust rules engine

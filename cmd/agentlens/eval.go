@@ -9,9 +9,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/agentlens/agentlens/internal/audit"
-	"github.com/agentlens/agentlens/internal/eval"
-	"github.com/agentlens/agentlens/internal/injector"
+	"github.com/xianyangsheyue/agentlens/internal/audit"
+	"github.com/xianyangsheyue/agentlens/internal/eval"
+	"github.com/xianyangsheyue/agentlens/internal/injector"
 )
 
 func runEval(ctx context.Context, args []string) {

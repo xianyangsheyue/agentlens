@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // MemoryStore is a thread-safe in-memory Store used for offline unit tests.

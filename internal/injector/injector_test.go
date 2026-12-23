@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/agentlens/agentlens/internal/injector"
+	"github.com/xianyangsheyue/agentlens/internal/injector"
 )
 
 func TestGenerateSuite_50NormalAnd50InjectedAcross4Classes(t *testing.T) {

@@ -6,9 +6,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/agentlens/agentlens/internal/audit"
-	"github.com/agentlens/agentlens/internal/injector"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/audit"
+	"github.com/xianyangsheyue/agentlens/internal/injector"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // ClassMetrics summarizes detection and exact-step localization for one fault category.

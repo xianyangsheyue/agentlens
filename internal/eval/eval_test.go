@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agentlens/agentlens/internal/audit"
-	"github.com/agentlens/agentlens/internal/eval"
-	"github.com/agentlens/agentlens/internal/injector"
+	"github.com/xianyangsheyue/agentlens/internal/audit"
+	"github.com/xianyangsheyue/agentlens/internal/eval"
+	"github.com/xianyangsheyue/agentlens/internal/injector"
 )
 
 func TestWhoAndWhenConverter_ZeroBasedToOneBased(t *testing.T) {

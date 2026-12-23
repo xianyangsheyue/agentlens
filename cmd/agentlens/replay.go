@@ -8,11 +8,11 @@ import (
 	"log"
 	"os"
 
-	"github.com/agentlens/agentlens/internal/agent"
-	"github.com/agentlens/agentlens/internal/config"
-	"github.com/agentlens/agentlens/internal/replay"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/agent"
+	"github.com/xianyangsheyue/agentlens/internal/config"
+	"github.com/xianyangsheyue/agentlens/internal/replay"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 const defaultLocalStorePath = ".agentlens/store.json"

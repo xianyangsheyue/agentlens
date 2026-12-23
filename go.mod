@@ -1,4 +1,4 @@
-module github.com/agentlens/agentlens
+module github.com/xianyangsheyue/agentlens
 
 go 1.25.0
 

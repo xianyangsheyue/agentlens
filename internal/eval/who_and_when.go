@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agentlens/agentlens/internal/injector"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/injector"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // WhoAndWhenTurn matches one interaction entry in `Kevin355/Who_and_When` history arrays.

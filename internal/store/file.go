@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 type fileStoreData struct {
