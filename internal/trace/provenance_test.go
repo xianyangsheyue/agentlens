@@ -3,7 +3,7 @@ package trace_test
 import (
 	"testing"
 
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 func TestProvenanceTagger_OrderRecordVsUserInputVsLLMPlan(t *testing.T) {
@@ -145,6 +145,74 @@ func TestProvenanceTagger_OrderRecordVsUserInputVsLLMPlan(t *testing.T) {
 		code := sources["code"]
 		if code.Source == trace.SourceLabelUserInput {
 			t.Fatalf("unexpected false-positive user_input match for substring '12': %+v", code)
+		}
+		if code.Confidence != trace.ConfidenceLow {
+			t.Fatalf("expected low confidence for unmatched llm_plan fallback, got %+v", code)
+		}
+	})
+
+	t.Run("exposes ambiguity explicitly when same value exists in multiple upstream sources", func(t *testing.T) {
+		// "ORD-123" exists in BOTH step 3 (get_order.order_id) AND step 1 (user_message).
+		// "199.0" exists in BOTH step 3 (get_order.amount) AND step 5 (policy_check.max_refundable).
+		sources := tagger.Infer(baseHistory, trace.SpanWriteOp, map[string]any{
+			"tool_name": "refund_order",
+			"args": map[string]any{
+				"order_id": "ORD-123",
+				"amount":   199.0,
+				"account":  "A-001",
+			},
+		})
+		oid := sources["order_id"]
+		if !oid.Ambiguous || oid.Confidence != trace.ConfidenceMedium || len(oid.AmbiguousMatches) == 0 {
+			t.Fatalf("expected ambiguous=true medium confidence for order_id matching tool+user, got %+v", oid)
+		}
+		amt := sources["amount"]
+		if !amt.Ambiguous || amt.Confidence != trace.ConfidenceMedium || len(amt.AmbiguousMatches) == 0 {
+			t.Fatalf("expected ambiguous=true medium confidence for amount matching tool+policy, got %+v", amt)
+		}
+		// Account A-001 ONLY came from step 3 -> unambiguous high confidence.
+		acc := sources["account"]
+		if acc.Ambiguous || acc.Confidence != trace.ConfidenceHigh {
+			t.Fatalf("expected unambiguous high confidence for account A-001, got %+v", acc)
+		}
+	})
+
+	t.Run("domain-configurable aliases work for non-refund tools", func(t *testing.T) {
+		deployTagger := trace.NewProvenanceTaggerWithAliases(map[string]string{
+			"get_release_ticket": "release_ticket",
+		})
+		deployHistory := []trace.TraceStep{
+			{
+				StepSeq:  1,
+				SpanType: trace.SpanUserMessage,
+				Name:     "user_input",
+				Payload:  map[string]any{"content": "Deploy REL-88 to prod-us-east"},
+			},
+			{
+				StepSeq:  3,
+				SpanType: trace.SpanToolCall,
+				Name:     "get_release_ticket",
+				Payload: map[string]any{
+					"tool_name": "get_release_ticket",
+					"result": map[string]any{
+						"ticket_id":        "REL-88",
+						"approved_cluster": "staging-eu-1",
+						"max_replicas":     4,
+					},
+				},
+			},
+		}
+		sources := deployTagger.Infer(deployHistory, trace.SpanWriteOp, map[string]any{
+			"tool_name": "deploy_service",
+			"args": map[string]any{
+				"ticket_id":      "REL-88",
+				"target_cluster": "staging-eu-1",
+				"replicas":       4,
+			},
+		})
+		cl := sources["target_cluster"]
+		if cl.Source != "release_ticket" || cl.Category != trace.SourceToolResult || cl.Confidence != trace.ConfidenceHigh {
+			t.Fatalf("expected source=release_ticket high confidence, got %+v", cl)
 		}
 	})
 }

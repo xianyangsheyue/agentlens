@@ -36,11 +36,19 @@ type StoreRecorder struct {
 	history map[string][]TraceStep
 }
 
-// NewStoreRecorder creates a Recorder backed by repo with automatic provenance tagging enabled.
+// NewStoreRecorder creates a Recorder backed by repo with default provenance tagging enabled.
 func NewStoreRecorder(repo Repository) *StoreRecorder {
+	return NewStoreRecorderWithTagger(repo, NewProvenanceTagger())
+}
+
+// NewStoreRecorderWithTagger creates a Recorder backed by repo with a custom domain-configured tagger.
+func NewStoreRecorderWithTagger(repo Repository, tagger *ProvenanceTagger) *StoreRecorder {
+	if tagger == nil {
+		tagger = NewProvenanceTagger()
+	}
 	return &StoreRecorder{
 		repo:    repo,
-		tagger:  NewProvenanceTagger(),
+		tagger:  tagger,
 		seqs:    make(map[string]int),
 		history: make(map[string][]TraceStep),
 	}

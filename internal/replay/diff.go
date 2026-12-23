@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // DiffItem describes one concrete divergence between original and replayed traces.
@@ -129,8 +129,14 @@ func CompareTraces(orig, replayed trace.Trace, refundsBefore int, replayedRefund
 		}
 
 		if o.SpanType == trace.SpanWriteOp {
-			if executed, _ := o.Payload["executed"].(bool); executed {
-				expectedWrites++
+			toolName, _ := o.Payload["tool_name"].(string)
+			if toolName == "" {
+				toolName = o.Name
+			}
+			if toolName == "refund_order" {
+				if executed, _ := o.Payload["executed"].(bool); executed {
+					expectedWrites++
+				}
 			}
 		}
 
@@ -155,6 +161,13 @@ func CompareTraces(orig, replayed trace.Trace, refundsBefore int, replayedRefund
 		writeIdx := 0
 		for _, o := range orig.Steps {
 			if o.SpanType != trace.SpanWriteOp {
+				continue
+			}
+			toolName, _ := o.Payload["tool_name"].(string)
+			if toolName == "" {
+				toolName = o.Name
+			}
+			if toolName != "refund_order" {
 				continue
 			}
 			if executed, _ := o.Payload["executed"].(bool); !executed {

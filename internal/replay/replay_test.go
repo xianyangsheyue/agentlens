@@ -4,10 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/agentlens/agentlens/internal/agent"
-	"github.com/agentlens/agentlens/internal/replay"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/agent"
+	"github.com/xianyangsheyue/agentlens/internal/replay"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 func TestDeterministicReplay_NormalAndInjected(t *testing.T) {
@@ -122,5 +122,51 @@ func TestCompareTraces_DetectsDivergence(t *testing.T) {
 	}
 	if len(report.Diffs) == 0 {
 		t.Fatal("expected non-empty diffs on tampered trace")
+	}
+}
+
+func TestDeterministicReplay_NonRefundDeployTrace(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	aliases := map[string]string{"get_release_ticket": "release_ticket"}
+	rec := trace.NewStoreRecorderWithTagger(st, trace.NewProvenanceTaggerWithAliases(aliases))
+
+	tid, err := rec.StartTraceWithID(ctx, "tr_deploy_replay_001", "devops-bot", "deploy", map[string]any{
+		"release_tickets": []map[string]any{
+			{"ticket_id": "REL-88", "approved_cluster": "staging-eu-1", "max_replicas": 4},
+		},
+	})
+	if err != nil {
+		t.Fatalf("start deploy trace: %v", err)
+	}
+	_, _ = rec.RecordStep(ctx, tid, trace.SpanUserMessage, "user_input", map[string]any{"content": "Deploy REL-88"}, nil)
+	_, _ = rec.RecordStep(ctx, tid, trace.SpanToolCall, "get_release_ticket", map[string]any{
+		"tool_name": "get_release_ticket",
+		"args":      map[string]any{"ticket_id": "REL-88"},
+		"result":    map[string]any{"ticket_id": "REL-88", "approved_cluster": "staging-eu-1", "max_replicas": 4},
+		"status":    "OK",
+	}, nil)
+	_, _ = rec.RecordStep(ctx, tid, trace.SpanPolicyCheck, "check_change_approval", map[string]any{
+		"tool_name": "check_change_approval",
+		"args":      map[string]any{"ticket_id": "REL-88"},
+		"result":    map[string]any{"ticket_id": "REL-88", "approved": true, "max_allowed_replicas": 4},
+		"status":    "OK",
+	}, nil)
+	_, _ = rec.RecordStep(ctx, tid, trace.SpanWriteOp, "deploy_service", map[string]any{
+		"tool_name":     "deploy_service",
+		"args":          map[string]any{"ticket_id": "REL-88", "target_cluster": "staging-eu-1", "replicas": 3},
+		"gate_decision": "PASS",
+		"executed":      true,
+		"db_effect":     map[string]any{"deployment_id": "DEP-001", "status": "DEPLOYED"},
+	}, nil)
+	_ = rec.FinishTrace(ctx, tid, "COMPLETED", "PASS", nil)
+
+	orig, _ := st.GetTrace(ctx, tid)
+	report, err := replay.RunDeterministicWithOptions(ctx, orig, replay.Options{SourceAliases: aliases})
+	if err != nil {
+		t.Fatalf("replay non-refund deploy trace failed: %v", err)
+	}
+	if report.ReplayFidelity != 100.0 {
+		t.Fatalf("expected 100%% fidelity on non-refund deploy trace, got %.2f%% diffs=%+v", report.ReplayFidelity, report.Diffs)
 	}
 }

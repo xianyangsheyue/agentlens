@@ -7,19 +7,31 @@ import (
 	"strings"
 )
 
-// ProvenanceTagger infers param_sources for tool_call, policy_check, and write_op steps
+// ProvenanceTagger infers heuristic param_sources for tool_call, policy_check, and write_op steps
 // by matching structured args against upstream tool results, policy results, user messages, and LLM plans.
+//
+// IMPORTANT TRUST BOUNDARY:
+// This tagger performs value-equality heuristic matching (not runtime taint tracking). When the same
+// value appears in multiple upstream sources, it selects the highest-priority primary match AND
+// explicitly marks `ambiguous: true`, `confidence: "medium"`, and populates `ambiguous_matches`.
 type ProvenanceTagger struct {
 	toolAliases map[string]string
 }
 
-// NewProvenanceTagger creates a tagger with default domain aliases (e.g. get_order -> order_record).
+// NewProvenanceTagger creates a tagger with default quickstart alias (`get_order -> order_record`).
 func NewProvenanceTagger() *ProvenanceTagger {
-	return &ProvenanceTagger{
-		toolAliases: map[string]string{
-			"get_order": SourceLabelOrderRecord,
-		},
+	return NewProvenanceTaggerWithAliases(map[string]string{
+		"get_order": SourceLabelOrderRecord,
+	})
+}
+
+// NewProvenanceTaggerWithAliases creates a domain-configurable tagger using PolicySpec `source_aliases`.
+func NewProvenanceTaggerWithAliases(aliases map[string]string) *ProvenanceTagger {
+	copied := make(map[string]string, len(aliases))
+	for k, v := range aliases {
+		copied[k] = v
 	}
+	return &ProvenanceTagger{toolAliases: copied}
 }
 
 // Infer computes param_sources for payload["args"] using prior steps in the same trace.
@@ -40,20 +52,48 @@ func (t *ProvenanceTagger) Infer(history []TraceStep, spanType SpanType, payload
 }
 
 func (t *ProvenanceTagger) inferSingle(history []TraceStep, paramName string, paramVal any) ParamSource {
-	// Priority 1: authoritative upstream read-only tool_call results (most recent first).
+	// Collect ALL upstream matches in priority order so ambiguity is exposed rather than hidden.
+	candidates := make([]ParamSource, 0, 3)
+
 	if ps, ok := t.matchToolCalls(history, paramName, paramVal); ok {
-		return ps
+		candidates = append(candidates, ps)
 	}
-	// Priority 2: upstream policy_check results (most recent first).
 	if ps, ok := t.matchPolicyChecks(history, paramName, paramVal); ok {
-		return ps
+		candidates = append(candidates, ps)
 	}
-	// Priority 3: untrusted upstream user_message text fragments (most recent first).
 	if ps, ok := t.matchUserMessages(history, paramVal); ok {
+		candidates = append(candidates, ps)
+	}
+
+	if len(candidates) == 0 {
+		ps := t.matchLLMPlan(history, paramName, paramVal)
+		ps.Confidence = ConfidenceLow
 		return ps
 	}
-	// Priority 4: value originated from LLM planning / generation (hallucinated or synthesized).
-	return t.matchLLMPlan(history, paramName, paramVal)
+
+	primary := candidates[0]
+	if len(candidates) == 1 {
+		primary.Confidence = ConfidenceHigh
+		primary.Ambiguous = false
+		return primary
+	}
+
+	// Multiple upstream sources contained the exact same value: expose ambiguity explicitly.
+	primary.Confidence = ConfidenceMedium
+	primary.Ambiguous = true
+	primary.AmbiguousMatches = make([]AmbiguousMatch, 0, len(candidates)-1)
+	for _, alt := range candidates[1:] {
+		primary.AmbiguousMatches = append(primary.AmbiguousMatches, AmbiguousMatch{
+			Source:      alt.Source,
+			Category:    alt.Category,
+			RefStep:     alt.RefStep,
+			RefSpanType: alt.RefSpanType,
+			RefPath:     alt.RefPath,
+		})
+	}
+	primary.Evidence = fmt.Sprintf("%s (ambiguous: also matched %d other upstream source(s))",
+		primary.Evidence, len(primary.AmbiguousMatches))
+	return primary
 }
 
 func (t *ProvenanceTagger) matchToolCalls(history []TraceStep, paramName string, paramVal any) (ParamSource, bool) {
@@ -75,7 +115,7 @@ func (t *ProvenanceTagger) matchToolCalls(history []TraceStep, paramName string,
 			toolName = step.Name
 		}
 		label := SourceLabelToolResult
-		if alias, exists := t.toolAliases[toolName]; exists {
+		if alias, exists := t.toolAliases[toolName]; exists && alias != "" {
 			label = alias
 		}
 		return ParamSource{
@@ -179,12 +219,11 @@ func (t *ProvenanceTagger) matchLLMPlan(history []TraceStep, paramName string, p
 	}
 }
 
-// findMatchingField scans a nested result map for paramVal, preferring semantically aligned keys.
 func findMatchingField(m map[string]any, paramName string, paramVal any) (string, bool) {
 	flat := make(map[string]any)
 	flattenMap("", m, flat)
 
-	var fallbackKey string
+	var bestKey string
 	bestScore := -1
 	for k, v := range flat {
 		if !valuesEqual(v, paramVal) {
@@ -193,11 +232,11 @@ func findMatchingField(m map[string]any, paramName string, paramVal any) (string
 		score := fieldNameAffinity(paramName, k)
 		if score > bestScore {
 			bestScore = score
-			fallbackKey = k
+			bestKey = k
 		}
 	}
 	if bestScore >= 0 {
-		return fallbackKey, true
+		return bestKey, true
 	}
 	return "", false
 }
@@ -296,8 +335,6 @@ func valueTextCandidates(v any) []string {
 	}
 }
 
-// containsTokenBoundary checks whether token appears in text without being embedded inside
-// a larger ASCII identifier or number (works seamlessly with mixed Chinese/English prompts).
 func containsTokenBoundary(text, token string) bool {
 	if token == "" {
 		return false

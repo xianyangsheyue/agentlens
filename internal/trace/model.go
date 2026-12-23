@@ -23,7 +23,7 @@ const (
 	SourceLLMGenerated SourceType = "llm_generated"
 )
 
-// Semantic source labels aligned with Stage 2 acceptance and business readability.
+// Semantic source labels.
 const (
 	SourceLabelOrderRecord = "order_record"
 	SourceLabelUserInput   = "user_input"
@@ -32,17 +32,35 @@ const (
 	SourceLabelToolResult  = "tool_result"
 )
 
-// ParamSource tracks provenance for a single tool parameter.
-// Source gives the human/domain-readable origin (e.g. "order_record", "user_input", "llm_plan", "policy"),
-// while Category normalizes it into the four engine-level provenance classes.
+// Confidence levels explicitly signaling that value-matching provenance is heuristic evidence,
+// NOT a cryptographic or compiler-level dataflow proof.
+const (
+	ConfidenceHigh   = "high"   // unique upstream source matched
+	ConfidenceMedium = "medium" // value matched multiple upstream sources (see ambiguous_matches)
+	ConfidenceLow    = "low"    // no upstream fact/user match; fallback to llm_plan
+)
+
+// AmbiguousMatch records an alternative upstream origin that also contained the exact same parameter value.
+type AmbiguousMatch struct {
+	Source      string     `json:"source"`
+	Category    SourceType `json:"category"`
+	RefStep     int        `json:"ref_step,omitempty"`
+	RefSpanType SpanType   `json:"ref_span_type,omitempty"`
+	RefPath     string     `json:"ref_path,omitempty"`
+}
+
+// ParamSource tracks heuristic provenance evidence for a single tool parameter.
 type ParamSource struct {
-	Source       string     `json:"source"`
-	Category     SourceType `json:"category"`
-	RefStep      int        `json:"ref_step,omitempty"`
-	RefSpanType  SpanType   `json:"ref_span_type,omitempty"`
-	RefPath      string     `json:"ref_path,omitempty"`
-	MatchedValue any        `json:"matched_value,omitempty"`
-	Evidence     string     `json:"evidence,omitempty"`
+	Source           string           `json:"source"`
+	Category         SourceType       `json:"category"`
+	Confidence       string           `json:"confidence,omitempty"`
+	Ambiguous        bool             `json:"ambiguous,omitempty"`
+	AmbiguousMatches []AmbiguousMatch `json:"ambiguous_matches,omitempty"`
+	RefStep          int              `json:"ref_step,omitempty"`
+	RefSpanType      SpanType         `json:"ref_span_type,omitempty"`
+	RefPath          string           `json:"ref_path,omitempty"`
+	MatchedValue     any              `json:"matched_value,omitempty"`
+	Evidence         string           `json:"evidence,omitempty"`
 }
 
 // Trace represents one complete Agent execution.

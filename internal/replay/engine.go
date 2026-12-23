@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agentlens/agentlens/internal/agent"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/agent"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // RestoreStoreFromSnapshot reconstructs an isolated MemoryStore from a trace's initial_snapshot.
@@ -186,9 +186,20 @@ func (f *FrozenToolExecutor) Execute(ctx context.Context, traceID, toolName stri
 	}, nil
 }
 
+// Options configures deterministic replay (supporting domain-specific source aliases).
+type Options struct {
+	SourceAliases map[string]string
+}
+
 // RunDeterministic replays orig completely offline using snapshot reconstruction and frozen stubs,
 // then verifies step-by-step and write-state fidelity.
 func RunDeterministic(ctx context.Context, orig trace.Trace) (ReplayReport, error) {
+	return RunDeterministicWithOptions(ctx, orig, Options{})
+}
+
+// RunDeterministicWithOptions replays orig offline with optional domain source aliases.
+// Supports both refund traces and arbitrary third-party domain traces (e.g. deploy_service).
+func RunDeterministicWithOptions(ctx context.Context, orig trace.Trace, opts Options) (ReplayReport, error) {
 	if len(orig.Steps) == 0 {
 		return ReplayReport{}, fmt.Errorf("trace %s has no steps to replay", orig.TraceID)
 	}
@@ -208,16 +219,37 @@ func RunDeterministic(ctx context.Context, orig trace.Trace) (ReplayReport, erro
 		return ReplayReport{}, err
 	}
 
-	rec := trace.NewStoreRecorder(isolatedStore)
-	frozenLLM := NewFrozenLLM(orig.Steps)
-	frozenTools := NewFrozenToolExecutor(orig.Steps, isolatedStore)
-	ag := agent.NewTargetAgentWithTools(isolatedStore, rec, frozenLLM, frozenTools)
+	var rec *trace.StoreRecorder
+	if len(opts.SourceAliases) > 0 {
+		rec = trace.NewStoreRecorderWithTagger(isolatedStore, trace.NewProvenanceTaggerWithAliases(opts.SourceAliases))
+	} else {
+		rec = trace.NewStoreRecorder(isolatedStore)
+	}
 
-	if _, err := ag.RunWithOptions(ctx, userMsg, agent.RunOptions{
-		TraceID:   orig.TraceID,
-		CaseLabel: orig.CaseLabel,
-	}); err != nil {
-		return ReplayReport{}, fmt.Errorf("deterministic replay run: %w", err)
+	// If the recorded trace has explicit llm_plan steps (TargetAgent format), replay through TargetAgent;
+	// if it is a proxy-captured external trace without llm_plan steps, replay steps directly in order.
+	hasPlans := false
+	for _, s := range orig.Steps {
+		if s.SpanType == trace.SpanLLMPlan {
+			hasPlans = true
+			break
+		}
+	}
+
+	if hasPlans {
+		frozenLLM := NewFrozenLLM(orig.Steps)
+		frozenTools := NewFrozenToolExecutor(orig.Steps, isolatedStore)
+		ag := agent.NewTargetAgentWithTools(isolatedStore, rec, frozenLLM, frozenTools)
+		if _, err := ag.RunWithOptions(ctx, userMsg, agent.RunOptions{
+			TraceID:   orig.TraceID,
+			CaseLabel: orig.CaseLabel,
+		}); err != nil {
+			return ReplayReport{}, fmt.Errorf("deterministic replay run: %w", err)
+		}
+	} else {
+		if err := replayStepsDirectly(ctx, orig, isolatedStore, rec); err != nil {
+			return ReplayReport{}, fmt.Errorf("direct deterministic replay: %w", err)
+		}
 	}
 
 	replayed, err := isolatedStore.GetTrace(ctx, orig.TraceID)
@@ -232,6 +264,35 @@ func RunDeterministic(ctx context.Context, orig trace.Trace) (ReplayReport, erro
 	report := CompareTraces(orig, replayed, len(beforeRefunds), afterRefunds)
 	report.Deterministic = true
 	return report, nil
+}
+
+func replayStepsDirectly(ctx context.Context, orig trace.Trace, isolatedStore store.Store, rec trace.Recorder) error {
+	frozenTools := NewFrozenToolExecutor(orig.Steps, isolatedStore)
+	if _, err := rec.StartTraceWithID(ctx, orig.TraceID, orig.AgentID, orig.CaseLabel, cloneMap(orig.InitialSnapshot)); err != nil {
+		return err
+	}
+	for _, s := range orig.Steps {
+		switch s.SpanType {
+		case trace.SpanUserMessage, trace.SpanLLMPlan:
+			if _, err := rec.RecordStep(ctx, orig.TraceID, s.SpanType, s.Name, cloneMap(s.Payload), nil); err != nil {
+				return err
+			}
+		case trace.SpanToolCall, trace.SpanPolicyCheck, trace.SpanWriteOp:
+			toolName, _ := s.Payload["tool_name"].(string)
+			if toolName == "" {
+				toolName = s.Name
+			}
+			args := cloneMap(s.Payload["args"])
+			out, err := frozenTools.Execute(ctx, orig.TraceID, toolName, args)
+			if err != nil {
+				return err
+			}
+			if _, err := rec.RecordStep(ctx, orig.TraceID, out.SpanType, s.Name, out.Payload, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return rec.FinishTrace(ctx, orig.TraceID, orig.Status, orig.Verdict, orig.FirstDeviationStep)
 }
 
 func extractFirstUserMessage(steps []trace.TraceStep) (string, bool) {
