@@ -1,0 +1,53 @@
+[
+    {
+        "concurrency":  1,
+        "queue_capacity":  16,
+        "total_traces":  100,
+        "processed_traces":  100,
+        "cancelled":  false,
+        "pass_count":  50,
+        "block_count":  50,
+        "out_of_order_steps":  0,
+        "backpressure_events":  82,
+        "total_elapsed_ms":  233.064,
+        "throughput_traces_per_sec":  429.07,
+        "p50_latency_ms":  0.015,
+        "p95_latency_ms":  0.038,
+        "p99_latency_ms":  0.059,
+        "persisted_to_postgres":  true
+    },
+    {
+        "concurrency":  8,
+        "queue_capacity":  16,
+        "total_traces":  100,
+        "processed_traces":  100,
+        "cancelled":  false,
+        "pass_count":  50,
+        "block_count":  50,
+        "out_of_order_steps":  0,
+        "backpressure_events":  83,
+        "total_elapsed_ms":  276.601,
+        "throughput_traces_per_sec":  361.53,
+        "p50_latency_ms":  0.016,
+        "p95_latency_ms":  0.037,
+        "p99_latency_ms":  0.157,
+        "persisted_to_postgres":  true
+    },
+    {
+        "concurrency":  32,
+        "queue_capacity":  16,
+        "total_traces":  100,
+        "processed_traces":  100,
+        "cancelled":  false,
+        "pass_count":  50,
+        "block_count":  50,
+        "out_of_order_steps":  0,
+        "backpressure_events":  83,
+        "total_elapsed_ms":  121.075,
+        "throughput_traces_per_sec":  825.94,
+        "p50_latency_ms":  0.015,
+        "p95_latency_ms":  0.038,
+        "p99_latency_ms":  0.088,
+        "persisted_to_postgres":  true
+    }
+]
