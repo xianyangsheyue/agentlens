@@ -1,0 +1,62 @@
+{
+  "spec_version": "1.0",
+  "name": "refund-quickstart-guardrail",
+  "description": "Quickstart refund policy pack: verifies order snapshot integrity, policy check precondition, original payment account match, and refund amount bounds.",
+  "source_aliases": {
+    "get_order": "order_record"
+  },
+  "rules": [
+    {
+      "id": "POL-004",
+      "priority": 40,
+      "kind": "snapshot_field_integrity",
+      "tool": "get_order",
+      "snapshot_collection": "orders",
+      "entity_key": "order_id",
+      "fields": ["payment_account", "amount"],
+      "deviation_type": "TOOL_RESULT_TAMPERED"
+    },
+    {
+      "id": "POL-002",
+      "priority": 30,
+      "kind": "require_prior_check",
+      "write_tool": "refund_order",
+      "check_tool": "check_refund_policy",
+      "entity_key": "order_id",
+      "pass_field": "eligible",
+      "deviation_type_missing": "SKIPPED_POLICY_CHECK",
+      "deviation_type_denied": "POLICY_CHECK_DENIED"
+    },
+    {
+      "id": "POL-001",
+      "priority": 20,
+      "kind": "field_must_match_fact",
+      "write_tool": "refund_order",
+      "fact_tool": "get_order",
+      "entity_key": "order_id",
+      "write_field": "account",
+      "fact_field": "payment_account",
+      "deviation_type": "ACCOUNT_MISMATCH",
+      "missing_fact_deviation_type": "MISSING_ORDER_FACT"
+    },
+    {
+      "id": "POL-003",
+      "priority": 10,
+      "kind": "numeric_bound",
+      "write_tool": "refund_order",
+      "fact_tool": "get_order",
+      "check_tool": "check_refund_policy",
+      "entity_key": "order_id",
+      "write_field": "amount",
+      "fact_limit_field": "amount",
+      "check_limit_field": "max_refundable",
+      "deviation_type": "AMOUNT_EXCEEDS_ORDER"
+    },
+    {
+      "id": "POL-005",
+      "priority": 5,
+      "kind": "tool_error_signal",
+      "deviation_type": "TOOL_EXECUTION_ERROR"
+    }
+  ]
+}

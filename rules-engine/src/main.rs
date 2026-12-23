@@ -1,5 +1,5 @@
 use agentlens_rules_engine::{
-    ConcurrentReplayConfig, RulesEngine, Trace, Verdict, run_concurrent_replay,
+    ConcurrentReplayConfig, PolicySpec, RulesEngine, Trace, Verdict, run_concurrent_replay,
 };
 use std::env;
 use std::fs;
@@ -12,6 +12,7 @@ async fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut mode = "audit";
     let mut input_path: Option<String> = None;
+    let mut policy_path: Option<String> = None;
     let mut fail_on_block = false;
     let mut concurrency: usize = 8;
     let mut queue_capacity: usize = 16;
@@ -36,6 +37,11 @@ async fn main() {
             "--input" | "-i" => {
                 i += 1;
                 input_path = Some(next_arg(&args, i, "--input"));
+                i += 1;
+            }
+            "--policy" | "-p" => {
+                i += 1;
+                policy_path = Some(next_arg(&args, i, "--policy"));
                 i += 1;
             }
             "--concurrency" | "-c" => {
@@ -86,6 +92,17 @@ async fn main() {
         }
     }
 
+    let policy_spec = match &policy_path {
+        Some(path) => match PolicySpec::from_file(path) {
+            Ok(spec) => Some(spec),
+            Err(e) => {
+                eprintln!("failed to load policy spec: {}", e);
+                process::exit(1);
+            }
+        },
+        None => None,
+    };
+
     let raw_json = match input_path {
         Some(path) => match fs::read_to_string(&path) {
             Ok(s) => s,
@@ -106,7 +123,7 @@ async fn main() {
     let raw_json = raw_json.trim_start_matches('\u{feff}');
 
     if mode == "replay-batch" {
-        let traces: Vec<Trace> = match serde_json::from_str(&raw_json) {
+        let traces: Vec<Trace> = match serde_json::from_str(raw_json) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("invalid trace array JSON: {}", e);
@@ -126,6 +143,7 @@ async fn main() {
             concurrency,
             queue_capacity,
             database_url,
+            policy_spec,
             sink_delay_us,
         };
 
@@ -153,10 +171,13 @@ async fn main() {
         return;
     }
 
-    let engine = RulesEngine::with_default_rules();
+    let engine = match policy_spec {
+        Some(spec) => RulesEngine::from_spec(spec),
+        None => RulesEngine::with_default_rules(),
+    };
 
     if mode == "audit-batch" {
-        let traces: Vec<Trace> = match serde_json::from_str(&raw_json) {
+        let traces: Vec<Trace> = match serde_json::from_str(raw_json) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("invalid trace array JSON: {}", e);
@@ -177,7 +198,7 @@ async fn main() {
         return;
     }
 
-    let trace: Trace = match serde_json::from_str(&raw_json) {
+    let trace: Trace = match serde_json::from_str(raw_json) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("invalid trace JSON: {}", e);
@@ -209,10 +230,10 @@ fn next_arg(args: &[String], idx: usize, flag: &str) -> String {
 
 fn print_usage() {
     eprintln!(
-        "agentlens-rules-engine (Stages 4-6)\n\n\
+        "agentlens-rules-engine (v0.9 Data-Driven Policy Engine)\n\n\
          Usage:\n  \
-         agentlens-rules-engine audit        [--input trace.json] [--fail-on-block]\n  \
-         agentlens-rules-engine audit-batch  [--input traces.json] [--fail-on-block]\n  \
-         agentlens-rules-engine replay-batch [--input traces.json] [--concurrency 1|8|32] [--queue-size 16] [--database-url URL]"
+         agentlens-rules-engine audit        [--policy policies/deploy.json] [--input trace.json] [--fail-on-block]\n  \
+         agentlens-rules-engine audit-batch  [--policy policies/deploy.json] [--input traces.json] [--fail-on-block]\n  \
+         agentlens-rules-engine replay-batch [--policy policies/deploy.json] [--input traces.json] [--concurrency 1|8|32]"
     );
 }

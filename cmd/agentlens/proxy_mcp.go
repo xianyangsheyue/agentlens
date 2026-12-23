@@ -9,12 +9,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agentlens/agentlens/internal/agent"
-	"github.com/agentlens/agentlens/internal/audit"
-	"github.com/agentlens/agentlens/internal/config"
-	"github.com/agentlens/agentlens/internal/mcp"
-	"github.com/agentlens/agentlens/internal/proxy"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/agent"
+	"github.com/xianyangsheyue/agentlens/internal/audit"
+	"github.com/xianyangsheyue/agentlens/internal/config"
+	"github.com/xianyangsheyue/agentlens/internal/mcp"
+	"github.com/xianyangsheyue/agentlens/internal/policy"
+	"github.com/xianyangsheyue/agentlens/internal/proxy"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 func runProxy(ctx context.Context, cfg config.Config, args []string) {
@@ -22,8 +23,9 @@ func runProxy(ctx context.Context, cfg config.Config, args []string) {
 	addr := fs.String("addr", ":8090", "HTTP proxy listen address")
 	upstream := fs.String("upstream", "http://127.0.0.1:9000", "Upstream tool backend base URL")
 	enableGate := fs.Bool("gate", true, "Enable pre-write Rust policy gate before forwarding write_op tools")
-	writeTools := fs.String("write-tools", "refund_order", "Comma-separated write_op tool names")
-	policyTools := fs.String("policy-tools", "check_refund_policy", "Comma-separated policy_check tool names")
+	policyFile := fs.String("policy", "", "Declarative PolicySpec JSON file (e.g. policies/deploy.json); auto-configures write/policy tools and source aliases")
+	writeTools := fs.String("write-tools", "", "Optional comma-separated write_op tool names (overrides policy spec)")
+	policyTools := fs.String("policy-tools", "", "Optional comma-separated policy_check tool names (overrides policy spec)")
 	rulesBin := fs.String("rules-bin", "", "Optional path to compiled agentlens-rules-engine binary")
 	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
@@ -32,23 +34,54 @@ func runProxy(ctx context.Context, cfg config.Config, args []string) {
 	st := openCLIStore(ctx, resolveDSN(*dsn, cfg.DatabaseURL), *storeFile)
 	defer st.Close()
 
+	var (
+		writeSet      map[string]bool
+		policySet     map[string]bool
+		sourceAliases map[string]string
+		specName      = "default-refund"
+	)
+
+	if *policyFile != "" {
+		spec, err := policy.LoadFile(*policyFile)
+		if err != nil {
+			log.Fatalf("load policy spec: %v", err)
+		}
+		specName = spec.Name
+		writeSet = spec.WriteTools()
+		policySet = spec.PolicyTools()
+		sourceAliases = spec.SourceAliases
+	}
+	if *writeTools != "" {
+		writeSet = csvSet(*writeTools)
+	}
+	if *policyTools != "" {
+		policySet = csvSet(*policyTools)
+	}
+
 	var engine audit.Engine
 	if *enableGate {
 		var err error
-		engine, err = audit.NewRustProcessEngine(*rulesBin)
+		engine, err = audit.NewRustProcessEngineWithPolicy(*rulesBin, *policyFile)
 		if err != nil {
 			log.Fatalf("init rust rules engine for proxy gate: %v", err)
 		}
-	} else if eng, err := audit.NewRustProcessEngine(*rulesBin); err == nil {
+	} else if eng, err := audit.NewRustProcessEngineWithPolicy(*rulesBin, *policyFile); err == nil {
 		engine = eng
 	}
 
-	rec := trace.NewStoreRecorder(st)
+	var rec *trace.StoreRecorder
+	if len(sourceAliases) > 0 {
+		rec = trace.NewStoreRecorderWithTagger(st, trace.NewProvenanceTaggerWithAliases(sourceAliases))
+	} else {
+		rec = trace.NewStoreRecorder(st)
+	}
+
 	srv := proxy.NewServer(proxy.Config{
-		UpstreamURL: *upstream,
-		EnableGate:  *enableGate,
-		WriteTools:  csvSet(*writeTools),
-		PolicyTools: csvSet(*policyTools),
+		UpstreamURL:   *upstream,
+		EnableGate:    *enableGate,
+		WriteTools:    writeSet,
+		PolicyTools:   policySet,
+		SourceAliases: sourceAliases,
 	}, st, rec, engine)
 
 	httpSrv := &http.Server{
@@ -56,7 +89,7 @@ func runProxy(ctx context.Context, cfg config.Config, args []string) {
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	log.Printf("agentlens HTTP Tool Proxy listening on %s -> upstream %s (gate=%v)", *addr, *upstream, *enableGate)
+	log.Printf("agentlens HTTP Tool Proxy listening on %s -> upstream %s (policy=%s gate=%v)", *addr, *upstream, specName, *enableGate)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("proxy server error: %v", err)
 	}
@@ -64,6 +97,7 @@ func runProxy(ctx context.Context, cfg config.Config, args []string) {
 
 func runMCP(ctx context.Context, cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	policyFile := fs.String("policy", "", "Optional declarative PolicySpec JSON file (e.g. policies/deploy.json)")
 	rulesBin := fs.String("rules-bin", "", "Optional path to compiled agentlens-rules-engine binary")
 	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
@@ -73,11 +107,20 @@ func runMCP(ctx context.Context, cfg config.Config, args []string) {
 	defer st.Close()
 
 	var engine audit.Engine
-	if eng, err := audit.NewRustProcessEngine(*rulesBin); err == nil {
+	if eng, err := audit.NewRustProcessEngineWithPolicy(*rulesBin, *policyFile); err == nil {
 		engine = eng
 	}
 
-	rec := trace.NewStoreRecorder(st)
+	var rec *trace.StoreRecorder
+	if *policyFile != "" {
+		if spec, err := policy.LoadFile(*policyFile); err == nil && len(spec.SourceAliases) > 0 {
+			rec = trace.NewStoreRecorderWithTagger(st, trace.NewProvenanceTaggerWithAliases(spec.SourceAliases))
+		}
+	}
+	if rec == nil {
+		rec = trace.NewStoreRecorder(st)
+	}
+
 	srv := mcp.NewServer(st, rec, engine)
 	if err := srv.Serve(ctx, os.Stdin, os.Stdout); err != nil {
 		log.Fatalf("mcp server error: %v", err)

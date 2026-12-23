@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // FirstDeviation matches the Rust rules-engine FirstDeviation JSON contract.
@@ -50,10 +50,16 @@ type Engine interface {
 // RustProcessEngine invokes the compiled Rust `agentlens-rules-engine` binary over stdin/stdout JSON.
 type RustProcessEngine struct {
 	BinaryPath string
+	PolicyPath string
 }
 
 // NewRustProcessEngine creates an Engine backed by binaryPath (or auto-discovers it if empty).
 func NewRustProcessEngine(binaryPath string) (*RustProcessEngine, error) {
+	return NewRustProcessEngineWithPolicy(binaryPath, "")
+}
+
+// NewRustProcessEngineWithPolicy creates an Engine configured with a declarative PolicySpec JSON file.
+func NewRustProcessEngineWithPolicy(binaryPath, policyPath string) (*RustProcessEngine, error) {
 	if binaryPath == "" {
 		found, err := DiscoverBinary()
 		if err != nil {
@@ -61,7 +67,7 @@ func NewRustProcessEngine(binaryPath string) (*RustProcessEngine, error) {
 		}
 		binaryPath = found
 	}
-	return &RustProcessEngine{BinaryPath: binaryPath}, nil
+	return &RustProcessEngine{BinaryPath: binaryPath, PolicyPath: policyPath}, nil
 }
 
 // Evaluate serializes tr to JSON, pipes it into the Rust rules-engine process, and decodes AuditResult.
@@ -71,7 +77,11 @@ func (e *RustProcessEngine) Evaluate(ctx context.Context, tr trace.Trace) (Audit
 		return AuditResult{}, fmt.Errorf("marshal trace for rust engine: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, e.BinaryPath, "audit")
+	args := []string{"audit"}
+	if e.PolicyPath != "" {
+		args = append(args, "--policy", e.PolicyPath)
+	}
+	cmd := exec.CommandContext(ctx, e.BinaryPath, args...)
 	cmd.Stdin = bytes.NewReader(payload)
 
 	var stdout, stderr bytes.Buffer
@@ -99,7 +109,11 @@ func (e *RustProcessEngine) EvaluateBatch(ctx context.Context, traces []trace.Tr
 		return nil, fmt.Errorf("marshal trace batch: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, e.BinaryPath, "audit-batch")
+	args := []string{"audit-batch"}
+	if e.PolicyPath != "" {
+		args = append(args, "--policy", e.PolicyPath)
+	}
+	cmd := exec.CommandContext(ctx, e.BinaryPath, args...)
 	cmd.Stdin = bytes.NewReader(payload)
 
 	var stdout, stderr bytes.Buffer

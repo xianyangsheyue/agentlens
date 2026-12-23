@@ -9,6 +9,12 @@ pub struct ParamSource {
     #[serde(default)]
     pub category: String,
     #[serde(default)]
+    pub confidence: Option<String>,
+    #[serde(default)]
+    pub ambiguous: bool,
+    #[serde(default)]
+    pub ambiguous_matches: Vec<Value>,
+    #[serde(default)]
     pub ref_step: Option<u32>,
     #[serde(default)]
     pub ref_span_type: Option<String>,

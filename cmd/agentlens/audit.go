@@ -8,16 +8,17 @@ import (
 	"log"
 	"os"
 
-	"github.com/agentlens/agentlens/internal/audit"
-	"github.com/agentlens/agentlens/internal/config"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/audit"
+	"github.com/xianyangsheyue/agentlens/internal/config"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 func runAudit(ctx context.Context, cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("audit", flag.ExitOnError)
 	traceID := fs.String("trace", "", "Trace ID to audit (e.g. tr_001 or tr_002)")
 	traceFile := fs.String("trace-file", "", "Optional standalone trace JSON file to audit")
+	policyFile := fs.String("policy", "", "Optional declarative PolicySpec JSON file (e.g. policies/deploy.json)")
 	rulesBin := fs.String("rules-bin", "", "Path to compiled agentlens-rules-engine binary")
 	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
@@ -26,7 +27,7 @@ func runAudit(ctx context.Context, cfg config.Config, args []string) {
 	_ = fs.Parse(args)
 	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
 
-	engine, err := audit.NewRustProcessEngine(*rulesBin)
+	engine, err := audit.NewRustProcessEngineWithPolicy(*rulesBin, *policyFile)
 	if err != nil {
 		log.Fatalf("init rust rules engine: %v", err)
 	}

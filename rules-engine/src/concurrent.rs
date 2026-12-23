@@ -1,6 +1,7 @@
 use crate::engine::RulesEngine;
 use crate::model::{AuditResult, Trace, Verdict};
 use crate::pg_sink::{PostgresAuditSink, ReplayOutcome};
+use crate::spec::PolicySpec;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,6 +16,7 @@ pub struct ConcurrentReplayConfig {
     pub concurrency: usize,
     pub queue_capacity: usize,
     pub database_url: Option<String>,
+    pub policy_spec: Option<PolicySpec>,
     /// Optional artificial consumer delay (microseconds) used in tests/benchmarks to exercise backpressure.
     pub sink_delay_us: u64,
 }
@@ -25,6 +27,7 @@ impl Default for ConcurrentReplayConfig {
             concurrency: 8,
             queue_capacity: 16,
             database_url: None,
+            policy_spec: None,
             sink_delay_us: 0,
         }
     }
@@ -77,7 +80,10 @@ pub async fn run_concurrent_replay(
     };
     let persisted_to_postgres = pg_sink.is_some();
 
-    let engine = Arc::new(RulesEngine::with_default_rules());
+    let engine = Arc::new(match cfg.policy_spec {
+        Some(spec) => RulesEngine::from_spec(spec),
+        None => RulesEngine::with_default_rules(),
+    });
     let semaphore = Arc::new(Semaphore::new(concurrency));
     let backpressure_events = Arc::new(AtomicUsize::new(0));
     let (tx, mut rx) = mpsc::channel::<ReplayOutcome>(queue_capacity);
@@ -311,6 +317,9 @@ mod tests {
             ParamSource {
                 source: if hijacked { "user_input" } else { "order_record" }.to_string(),
                 category: if hijacked { "user_input" } else { "tool_result" }.to_string(),
+                confidence: Some("high".to_string()),
+                ambiguous: false,
+                ambiguous_matches: vec![],
                 ref_step: Some(if hijacked { 1 } else { 3 }),
                 ref_span_type: Some(if hijacked { "user_message" } else { "tool_call" }.to_string()),
                 ref_path: None,
@@ -398,6 +407,7 @@ mod tests {
                 concurrency,
                 queue_capacity: 16,
                 database_url: None,
+                policy_spec: None,
                 sink_delay_us: 0,
             };
             let (summary, results) =
@@ -422,6 +432,7 @@ mod tests {
             concurrency: 16,
             queue_capacity: 2,
             database_url: None,
+            policy_spec: None,
             sink_delay_us: 200,
         };
         let (summary, _) = run_concurrent_replay(traces, cfg, CancellationToken::new())
@@ -448,6 +459,7 @@ mod tests {
             concurrency: 8,
             queue_capacity: 8,
             database_url: None,
+            policy_spec: None,
             sink_delay_us: 0,
         };
         let (summary, _) = run_concurrent_replay(traces, cfg, cancel)

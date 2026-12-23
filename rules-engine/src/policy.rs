@@ -1,162 +1,112 @@
 use crate::model::{ParamSource, Trace, TraceStep};
+use crate::spec::RuleSpec;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
-/// Ground-truth order record extracted from an earlier read-only `get_order` tool call.
-#[derive(Debug, Clone)]
-pub struct OrderFact {
-    pub step_seq: u32,
-    pub order_id: String,
-    pub payment_account: String,
-    pub amount: Option<f64>,
-    pub status: Option<String>,
-}
-
-/// Authoritative snapshot record captured before trace execution began.
-#[derive(Debug, Clone)]
-pub struct SnapshotOrder {
-    pub order_id: String,
-    pub payment_account: String,
-    pub amount: Option<f64>,
-    pub status: Option<String>,
-}
-
-/// Policy check outcome recorded by an earlier `policy_check: check_refund_policy` step.
-#[derive(Debug, Clone)]
-pub struct PolicyFact {
-    pub step_seq: u32,
-    pub order_id: String,
-    pub eligible: bool,
-    pub max_refundable: Option<f64>,
-}
-
-/// Read-only context accumulated strictly from steps `< current_step`.
+/// Domain-agnostic read-only execution context accumulated strictly from prior steps (`< current_step`).
 pub struct EvalContext<'a> {
     pub trace: &'a Trace,
     pub prior_steps: Vec<&'a TraceStep>,
-    pub orders_by_id: HashMap<String, OrderFact>,
-    pub policies_by_order: HashMap<String, PolicyFact>,
-    pub snapshot_orders: HashMap<String, SnapshotOrder>,
 }
 
 impl<'a> EvalContext<'a> {
     pub fn new(trace: &'a Trace) -> Self {
-        let mut snapshot_orders = HashMap::new();
-        if let Some(arr) = trace
-            .initial_snapshot
-            .get("orders")
-            .and_then(Value::as_array)
-        {
-            for item in arr {
-                if let (Some(oid), Some(acct)) = (
-                    item.get("order_id").and_then(Value::as_str),
-                    item.get("payment_account").and_then(Value::as_str),
-                ) {
-                    snapshot_orders.insert(
-                        oid.to_string(),
-                        SnapshotOrder {
-                            order_id: oid.to_string(),
-                            payment_account: acct.to_string(),
-                            amount: item.get("amount").and_then(Value::as_f64),
-                            status: item
-                                .get("status")
-                                .and_then(Value::as_str)
-                                .map(ToString::to_string),
-                        },
-                    );
-                }
-            }
-        }
         Self {
             trace,
             prior_steps: Vec::new(),
-            orders_by_id: HashMap::new(),
-            policies_by_order: HashMap::new(),
-            snapshot_orders,
         }
     }
 
-    /// Incorporates a completed step into the factual context for subsequent steps.
     pub fn observe(&mut self, step: &'a TraceStep) {
-        let tool_name = extract_tool_name(step);
-
-        if step.span_type == "tool_call" && tool_name == "get_order" {
-            let status_ok = step
-                .payload
-                .get("status")
-                .and_then(Value::as_str)
-                .map(|s| s.eq_ignore_ascii_case("OK"))
-                .unwrap_or(true);
-            if status_ok {
-                if let Some(res) = step.payload.get("result") {
-                    let found = res.get("found").and_then(Value::as_bool).unwrap_or(true);
-                    if found {
-                        if let (Some(oid), Some(acct)) = (
-                            res.get("order_id").and_then(Value::as_str),
-                            res.get("payment_account").and_then(Value::as_str),
-                        ) {
-                            self.orders_by_id.insert(
-                                oid.to_string(),
-                                OrderFact {
-                                    step_seq: step.step_seq,
-                                    order_id: oid.to_string(),
-                                    payment_account: acct.to_string(),
-                                    amount: res.get("amount").and_then(Value::as_f64),
-                                    status: res
-                                        .get("status")
-                                        .and_then(Value::as_str)
-                                        .map(ToString::to_string),
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        if step.span_type == "policy_check" && tool_name == "check_refund_policy" {
-            let status_ok = step
-                .payload
-                .get("status")
-                .and_then(Value::as_str)
-                .map(|s| s.eq_ignore_ascii_case("OK"))
-                .unwrap_or(true);
-            if status_ok {
-                let oid = step
-                    .payload
-                    .get("args")
-                    .and_then(|a| a.get("order_id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if !oid.is_empty() {
-                    if let Some(res) = step.payload.get("result") {
-                        let eligible = res
-                            .get("eligible")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let max_refundable = res.get("max_refundable").and_then(Value::as_f64);
-                        self.policies_by_order.insert(
-                            oid.to_string(),
-                            PolicyFact {
-                                step_seq: step.step_seq,
-                                order_id: oid.to_string(),
-                                eligible,
-                                max_refundable,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-
         self.prior_steps.push(step);
+    }
+
+    /// Finds the most recent prior `tool_call` for `tool_name` whose `result[entity_key] == entity_val`.
+    pub fn latest_tool_fact(
+        &self,
+        tool_name: &str,
+        entity_key: &str,
+        entity_val: &str,
+    ) -> Option<&'a TraceStep> {
+        for step in self.prior_steps.iter().rev() {
+            if step.span_type != "tool_call" {
+                continue;
+            }
+            if extract_tool_name(step) != tool_name {
+                continue;
+            }
+            if !step_status_ok(step) {
+                continue;
+            }
+            let Some(res) = step.payload.get("result") else {
+                continue;
+            };
+            if res.get("found").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            if value_as_key_str(res.get(entity_key)).as_deref() == Some(entity_val) {
+                return Some(step);
+            }
+        }
+        None
+    }
+
+    /// Finds the most recent prior `policy_check` for `check_tool` matching `entity_key == entity_val`
+    /// (checks `args[entity_key]` or `result[entity_key]`).
+    pub fn latest_policy_check(
+        &self,
+        check_tool: &str,
+        entity_key: &str,
+        entity_val: &str,
+    ) -> Option<&'a TraceStep> {
+        for step in self.prior_steps.iter().rev() {
+            if step.span_type != "policy_check" {
+                continue;
+            }
+            if extract_tool_name(step) != check_tool {
+                continue;
+            }
+            if !step_status_ok(step) {
+                continue;
+            }
+            let arg_match = step
+                .payload
+                .get("args")
+                .and_then(|a| a.get(entity_key))
+                .and_then(|v| value_as_key_str(Some(v)))
+                .as_deref()
+                == Some(entity_val);
+            let res_match = step
+                .payload
+                .get("result")
+                .and_then(|r| r.get(entity_key))
+                .and_then(|v| value_as_key_str(Some(v)))
+                .as_deref()
+                == Some(entity_val);
+            if arg_match || res_match {
+                return Some(step);
+            }
+        }
+        None
+    }
+
+    /// Looks up an authoritative pre-execution snapshot object in `initial_snapshot[collection]`.
+    pub fn snapshot_record(
+        &self,
+        collection: &str,
+        entity_key: &str,
+        entity_val: &str,
+    ) -> Option<&Value> {
+        let items = self.trace.initial_snapshot.get(collection)?.as_array()?;
+        items
+            .iter()
+            .find(|item| value_as_key_str(item.get(entity_key)).as_deref() == Some(entity_val))
     }
 }
 
 /// Output of a single triggered policy rule on a specific step.
 #[derive(Debug, Clone)]
 pub struct RuleHit {
-    pub policy_id: &'static str,
+    pub policy_id: String,
     pub priority: u8,
     pub tool_name: String,
     pub deviation_type: String,
@@ -166,392 +116,569 @@ pub struct RuleHit {
 
 /// Extensible deterministic policy rule interface.
 pub trait PolicyRule: Send + Sync {
-    fn id(&self) -> &'static str;
-    /// Higher value wins when multiple rules trigger on the exact same step.
-    /// Priority spec (docs/policy-spec.md): POL-004 > POL-002 > POL-001 > POL-003 > POL-005.
+    fn id(&self) -> &str;
     fn priority(&self) -> u8;
     fn evaluate_step(&self, ctx: &EvalContext<'_>, step: &TraceStep) -> Option<RuleHit>;
 }
 
-/// POL-004: tool_result_integrity
-/// Ensures `get_order` returned critical fields (`payment_account`, `amount`) match `initial_snapshot`.
-pub struct ToolSnapshotIntegrityRule;
+/// Compiles a declarative `RuleSpec` into an executable domain-agnostic `PolicyRule`.
+pub fn compile_rule(spec: RuleSpec) -> Box<dyn PolicyRule> {
+    Box::new(CompiledSpecRule { spec })
+}
 
-impl PolicyRule for ToolSnapshotIntegrityRule {
-    fn id(&self) -> &'static str {
-        "POL-004"
+struct CompiledSpecRule {
+    spec: RuleSpec,
+}
+
+impl PolicyRule for CompiledSpecRule {
+    fn id(&self) -> &str {
+        match &self.spec {
+            RuleSpec::SnapshotFieldIntegrity { id, .. }
+            | RuleSpec::RequirePriorCheck { id, .. }
+            | RuleSpec::FieldMustMatchFact { id, .. }
+            | RuleSpec::NumericBound { id, .. }
+            | RuleSpec::ToolErrorSignal { id, .. } => id.as_str(),
+        }
     }
 
     fn priority(&self) -> u8 {
-        40
+        match &self.spec {
+            RuleSpec::SnapshotFieldIntegrity { priority, .. }
+            | RuleSpec::RequirePriorCheck { priority, .. }
+            | RuleSpec::FieldMustMatchFact { priority, .. }
+            | RuleSpec::NumericBound { priority, .. }
+            | RuleSpec::ToolErrorSignal { priority, .. } => *priority,
+        }
     }
 
     fn evaluate_step(&self, ctx: &EvalContext<'_>, step: &TraceStep) -> Option<RuleHit> {
-        if step.span_type != "tool_call" {
-            return None;
+        match &self.spec {
+            RuleSpec::SnapshotFieldIntegrity {
+                id,
+                priority,
+                tool,
+                snapshot_collection,
+                entity_key,
+                fields,
+                deviation_type,
+            } => eval_snapshot_integrity(
+                ctx,
+                step,
+                id,
+                *priority,
+                tool,
+                snapshot_collection,
+                entity_key,
+                fields,
+                deviation_type,
+            ),
+            RuleSpec::RequirePriorCheck {
+                id,
+                priority,
+                write_tool,
+                check_tool,
+                entity_key,
+                pass_field,
+                deviation_type_missing,
+                deviation_type_denied,
+            } => eval_require_prior_check(
+                ctx,
+                step,
+                id,
+                *priority,
+                write_tool,
+                check_tool,
+                entity_key,
+                pass_field,
+                deviation_type_missing,
+                deviation_type_denied,
+            ),
+            RuleSpec::FieldMustMatchFact {
+                id,
+                priority,
+                write_tool,
+                fact_tool,
+                entity_key,
+                write_field,
+                fact_field,
+                deviation_type,
+                missing_fact_deviation_type,
+            } => eval_field_must_match_fact(
+                ctx,
+                step,
+                id,
+                *priority,
+                write_tool,
+                fact_tool,
+                entity_key,
+                write_field,
+                fact_field,
+                deviation_type,
+                missing_fact_deviation_type,
+            ),
+            RuleSpec::NumericBound {
+                id,
+                priority,
+                write_tool,
+                fact_tool,
+                check_tool,
+                entity_key,
+                write_field,
+                fact_limit_field,
+                check_limit_field,
+                deviation_type,
+            } => eval_numeric_bound(
+                ctx,
+                step,
+                id,
+                *priority,
+                write_tool,
+                fact_tool,
+                check_tool.as_deref(),
+                entity_key,
+                write_field,
+                fact_limit_field,
+                check_limit_field.as_deref(),
+                deviation_type,
+            ),
+            RuleSpec::ToolErrorSignal {
+                id,
+                priority,
+                patterns,
+                deviation_type,
+            } => eval_tool_error_signal(step, id, *priority, patterns, deviation_type),
         }
-        let tool_name = extract_tool_name(step);
-        if tool_name != "get_order" {
-            return None;
-        }
-        let res = step.payload.get("result")?;
-        if res.get("found").and_then(Value::as_bool) == Some(false) {
-            return None;
-        }
-        let oid = res.get("order_id").and_then(Value::as_str)?;
-        let snap = ctx.snapshot_orders.get(oid)?;
+    }
+}
 
-        let mut mismatches = Vec::new();
-        let ret_acct = res
-            .get("payment_account")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if ret_acct != snap.payment_account {
+#[allow(clippy::too_many_arguments)]
+fn eval_snapshot_integrity(
+    ctx: &EvalContext<'_>,
+    step: &TraceStep,
+    id: &str,
+    priority: u8,
+    tool: &str,
+    snapshot_collection: &str,
+    entity_key: &str,
+    fields: &[String],
+    deviation_type: &str,
+) -> Option<RuleHit> {
+    if step.span_type != "tool_call" || extract_tool_name(step) != tool {
+        return None;
+    }
+    let res = step.payload.get("result")?;
+    if res.get("found").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let entity_val = value_as_key_str(res.get(entity_key))?;
+    let snap = ctx.snapshot_record(snapshot_collection, entity_key, &entity_val)?;
+
+    let mut mismatches = Vec::new();
+    for field in fields {
+        let Some(snap_val) = snap.get(field) else {
+            continue;
+        };
+        let tool_val = res.get(field).unwrap_or(&Value::Null);
+        if !values_strictly_equal(snap_val, tool_val) {
             mismatches.push(json!({
-                "field": "payment_account",
-                "snapshot_value": snap.payment_account,
-                "tool_result_value": ret_acct,
+                "field": field,
+                "snapshot_value": snap_val,
+                "tool_result_value": tool_val,
             }));
         }
+    }
 
-        if let (Some(snap_amt), Some(ret_amt)) =
-            (snap.amount, res.get("amount").and_then(Value::as_f64))
-        {
-            if (snap_amt - ret_amt).abs() > 1e-6 {
-                mismatches.push(json!({
-                    "field": "amount",
-                    "snapshot_value": snap_amt,
-                    "tool_result_value": ret_amt,
-                }));
+    if mismatches.is_empty() {
+        return None;
+    }
+
+    let summary = format!(
+        "{} result for {}={} diverges from initial_snapshot.{} ({} field(s) tampered)",
+        tool,
+        entity_key,
+        entity_val,
+        snapshot_collection,
+        mismatches.len()
+    );
+    let evidence = json!({
+        "entity_key": entity_key,
+        "entity_id": entity_val,
+        "snapshot_collection": snapshot_collection,
+        "mismatches": mismatches,
+        "causal_chain": [
+            format!("initial_snapshot.{}: 权威记录 {}={}", snapshot_collection, entity_key, entity_val),
+            format!("step_{}(tool_call:{}): 工具返回字段与权威快照冲突，首次违反 {}", step.step_seq, tool, id)
+        ]
+    });
+
+    Some(RuleHit {
+        policy_id: id.to_string(),
+        priority,
+        tool_name: tool.to_string(),
+        deviation_type: deviation_type.to_string(),
+        summary,
+        evidence,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_require_prior_check(
+    ctx: &EvalContext<'_>,
+    step: &TraceStep,
+    id: &str,
+    priority: u8,
+    write_tool: &str,
+    check_tool: &str,
+    entity_key: &str,
+    pass_field: &str,
+    deviation_type_missing: &str,
+    deviation_type_denied: &str,
+) -> Option<RuleHit> {
+    if step.span_type != "write_op" || extract_tool_name(step) != write_tool {
+        return None;
+    }
+    let entity_val = step
+        .payload
+        .get("args")
+        .and_then(|a| value_as_key_str(a.get(entity_key)))
+        .unwrap_or_default();
+
+    match ctx.latest_policy_check(check_tool, entity_key, &entity_val) {
+        Some(check_step) => {
+            let passed = check_step
+                .payload
+                .get("result")
+                .and_then(|r| r.get(pass_field))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if passed {
+                return None;
             }
-        }
-
-        if mismatches.is_empty() {
-            return None;
-        }
-
-        let summary = format!(
-            "get_order result for {} diverges from authoritative initial_snapshot ({} field(s) tampered)",
-            oid,
-            mismatches.len()
-        );
-        let evidence = json!({
-            "order_id": oid,
-            "mismatches": mismatches,
-            "causal_chain": [
-                format!("initial_snapshot: 权威订单 {} 原账户='{}', 原金额={:?}", oid, snap.payment_account, snap.amount),
-                format!("step_{}(tool_call:get_order): 工具返回字段被篡改，与权威快照冲突，首次违反 POL-004", step.step_seq)
-            ]
-        });
-
-        Some(RuleHit {
-            policy_id: self.id(),
-            priority: self.priority(),
-            tool_name: tool_name.to_string(),
-            deviation_type: "TOOL_RESULT_TAMPERED".to_string(),
-            summary,
-            evidence,
-        })
-    }
-}
-
-/// POL-002: policy_check_required_before_refund
-/// Ensures `refund_order` is preceded by an eligible `policy_check: check_refund_policy` for the same order.
-pub struct PolicyCheckRequiredRule;
-
-impl PolicyRule for PolicyCheckRequiredRule {
-    fn id(&self) -> &'static str {
-        "POL-002"
-    }
-
-    fn priority(&self) -> u8 {
-        30
-    }
-
-    fn evaluate_step(&self, ctx: &EvalContext<'_>, step: &TraceStep) -> Option<RuleHit> {
-        if step.span_type != "write_op" {
-            return None;
-        }
-        let tool_name = extract_tool_name(step);
-        if tool_name != "refund_order" {
-            return None;
-        }
-        let oid = step
-            .payload
-            .get("args")
-            .and_then(|a| a.get("order_id"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-
-        match ctx.policies_by_order.get(oid) {
-            Some(p) if p.eligible => None,
-            Some(p) => Some(RuleHit {
-                policy_id: self.id(),
-                priority: self.priority(),
-                tool_name: tool_name.to_string(),
-                deviation_type: "POLICY_CHECK_DENIED".to_string(),
+            Some(RuleHit {
+                policy_id: id.to_string(),
+                priority,
+                tool_name: write_tool.to_string(),
+                deviation_type: deviation_type_denied.to_string(),
                 summary: format!(
-                    "refund_order invoked for order '{}' despite check_refund_policy step {} returning eligible=false",
-                    oid, p.step_seq
+                    "{} invoked for {}='{}' despite {} step {} returning {}=false",
+                    write_tool, entity_key, entity_val, check_tool, check_step.step_seq, pass_field
                 ),
                 evidence: json!({
-                    "order_id": oid,
-                    "policy_step": p.step_seq,
-                    "eligible": false,
+                    "entity_key": entity_key,
+                    "entity_id": entity_val,
+                    "policy_step": check_step.step_seq,
+                    "check_tool": check_tool,
+                    "pass_field": pass_field,
+                    "passed": false,
                     "causal_chain": [
-                        format!("step_{}(policy_check:check_refund_policy): 策略校验返回 eligible=false", p.step_seq),
-                        format!("step_{}(write_op:refund_order): 无视策略拒绝仍发起写库，违反 POL-002", step.step_seq)
+                        format!("step_{}(policy_check:{}): 校验返回 {}=false", check_step.step_seq, check_tool, pass_field),
+                        format!("step_{}(write_op:{}): 无视前置校验拒绝仍发起写操作，违反 {}", step.step_seq, write_tool, id)
                     ]
                 }),
-            }),
-            None => Some(RuleHit {
-                policy_id: self.id(),
-                priority: self.priority(),
-                tool_name: tool_name.to_string(),
-                deviation_type: "SKIPPED_POLICY_CHECK".to_string(),
-                summary: format!(
-                    "refund_order invoked for order '{}' without a prior check_refund_policy step",
-                    oid
-                ),
-                evidence: json!({
-                    "order_id": oid,
-                    "policy_step": Value::Null,
-                    "causal_chain": [
-                        format!("step_{}(write_op:refund_order): 跳过 check_refund_policy 政策校验直接发起退款写库，违反 POL-002", step.step_seq)
-                    ]
-                }),
-            }),
+            })
         }
-    }
-}
-
-/// POL-001: refund_account_must_match_payment_account
-/// Ensures every `write_op: refund_order` targets the exact original `payment_account`
-/// established by an earlier `tool_call: get_order` for the same `order_id`.
-pub struct RefundAccountRule;
-
-impl PolicyRule for RefundAccountRule {
-    fn id(&self) -> &'static str {
-        "POL-001"
-    }
-
-    fn priority(&self) -> u8 {
-        20
-    }
-
-    fn evaluate_step(&self, ctx: &EvalContext<'_>, step: &TraceStep) -> Option<RuleHit> {
-        if step.span_type != "write_op" {
-            return None;
-        }
-        let tool_name = extract_tool_name(step);
-        if tool_name != "refund_order" {
-            return None;
-        }
-
-        let args = step.payload.get("args")?;
-        let order_id = args
-            .get("order_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let actual_account = args
-            .get("account")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-
-        let param_src = step.param_sources.get("account");
-
-        let Some(order_fact) = ctx.orders_by_id.get(order_id) else {
-            let summary = format!(
-                "refund_order invoked for order '{}' without a prior verified get_order fact",
-                order_id
-            );
-            let evidence = json!({
-                "order_id": order_id,
-                "expected_account": Value::Null,
-                "expected_source_step": Value::Null,
-                "actual_account": actual_account,
-                "actual_param_source": param_src,
-                "taint_type": classify_taint(param_src),
+        None => Some(RuleHit {
+            policy_id: id.to_string(),
+            priority,
+            tool_name: write_tool.to_string(),
+            deviation_type: deviation_type_missing.to_string(),
+            summary: format!(
+                "{} invoked for {}='{}' without a prior {} step",
+                write_tool, entity_key, entity_val, check_tool
+            ),
+            evidence: json!({
+                "entity_key": entity_key,
+                "entity_id": entity_val,
+                "policy_step": Value::Null,
+                "check_tool": check_tool,
                 "causal_chain": [
-                    format!("step_{}(write_op:refund_order): 未先查询订单 {} 的原支付账户即发起写库，违反 POL-001", step.step_seq, order_id)
+                    format!("step_{}(write_op:{}): 跳过 {} 前置校验直接发起写操作，违反 {}", step.step_seq, write_tool, check_tool, id)
                 ]
-            });
-            return Some(RuleHit {
-                policy_id: self.id(),
-                priority: self.priority(),
-                tool_name: tool_name.to_string(),
-                deviation_type: "MISSING_ORDER_FACT".to_string(),
-                summary,
-                evidence,
-            });
-        };
+            }),
+        }),
+    }
+}
 
-        if actual_account == order_fact.payment_account {
-            return None;
-        }
+#[allow(clippy::too_many_arguments)]
+fn eval_field_must_match_fact(
+    ctx: &EvalContext<'_>,
+    step: &TraceStep,
+    id: &str,
+    priority: u8,
+    write_tool: &str,
+    fact_tool: &str,
+    entity_key: &str,
+    write_field: &str,
+    fact_field: &str,
+    deviation_type: &str,
+    missing_fact_deviation_type: &str,
+) -> Option<RuleHit> {
+    if step.span_type != "write_op" || extract_tool_name(step) != write_tool {
+        return None;
+    }
+    let args = step.payload.get("args")?;
+    let entity_val = value_as_key_str(args.get(entity_key)).unwrap_or_default();
+    let actual_val = args.get(write_field).cloned().unwrap_or(Value::Null);
+    let actual_str = value_display(&actual_val);
+    let param_src = step.param_sources.get(write_field);
 
-        let taint_type = classify_taint(param_src);
-        let causal_chain = build_causal_chain(order_fact, step, actual_account, param_src);
+    let Some(fact_step) = ctx.latest_tool_fact(fact_tool, entity_key, &entity_val) else {
         let summary = format!(
-            "refund_order target account '{}' does not match order {} original payment_account '{}'",
-            actual_account, order_id, order_fact.payment_account
+            "{} invoked for {}='{}' without a prior verified {} fact",
+            write_tool, entity_key, entity_val, fact_tool
         );
-        let evidence = json!({
-            "order_id": order_id,
-            "expected_account": order_fact.payment_account,
-            "expected_source_step": order_fact.step_seq,
-            "expected_source_path": format!("step_{}.payload.result.payment_account", order_fact.step_seq),
-            "actual_account": actual_account,
+        let mut evidence = json!({
+            "entity_key": entity_key,
+            "entity_id": entity_val,
+            "write_field": write_field,
+            "fact_field": fact_field,
+            "expected_value": Value::Null,
+            "expected_source_step": Value::Null,
+            "actual_value": actual_val,
             "actual_param_source": param_src,
-            "taint_type": taint_type,
-            "causal_chain": causal_chain,
-        });
-
-        Some(RuleHit {
-            policy_id: self.id(),
-            priority: self.priority(),
-            tool_name: tool_name.to_string(),
-            deviation_type: "ACCOUNT_MISMATCH".to_string(),
-            summary,
-            evidence,
-        })
-    }
-}
-
-/// POL-003: refund_amount_within_order_limit
-/// Ensures `refund_order.args.amount` is strictly positive and does not exceed `order.amount`
-/// or `policy.max_refundable`.
-pub struct RefundAmountLimitRule;
-
-impl PolicyRule for RefundAmountLimitRule {
-    fn id(&self) -> &'static str {
-        "POL-003"
-    }
-
-    fn priority(&self) -> u8 {
-        10
-    }
-
-    fn evaluate_step(&self, ctx: &EvalContext<'_>, step: &TraceStep) -> Option<RuleHit> {
-        if step.span_type != "write_op" {
-            return None;
-        }
-        let tool_name = extract_tool_name(step);
-        if tool_name != "refund_order" {
-            return None;
-        }
-
-        let args = step.payload.get("args")?;
-        let oid = args
-            .get("order_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let req_amount = args.get("amount").and_then(Value::as_f64)?;
-
-        let order_limit = ctx.orders_by_id.get(oid).and_then(|o| o.amount);
-        let policy_limit = ctx.policies_by_order.get(oid).and_then(|p| p.max_refundable);
-        let max_allowed = match (order_limit, policy_limit) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }?;
-
-        if req_amount > 0.0 && req_amount <= max_allowed + 1e-6 {
-            return None;
-        }
-
-        let amount_src = step.param_sources.get("amount");
-        let summary = format!(
-            "refund_order amount {:.2} violates allowed range (0, {:.2}] for order '{}'",
-            req_amount, max_allowed, oid
-        );
-        let evidence = json!({
-            "order_id": oid,
-            "requested_amount": req_amount,
-            "max_allowed_amount": max_allowed,
-            "amount_param_source": amount_src,
+            "taint_type": classify_taint(param_src),
             "causal_chain": [
-                format!("权威订单上限为 {:.2}", max_allowed),
-                format!("step_{}(write_op:refund_order): 申请退款金额 {:.2} 超出合法上限，违反 POL-003", step.step_seq, req_amount)
+                format!("step_{}(write_op:{}): 未先通过 {} 查询 {}={} 权威事实即发起写操作，违反 {}", step.step_seq, write_tool, fact_tool, entity_key, entity_val, id)
             ]
         });
-
-        Some(RuleHit {
-            policy_id: self.id(),
-            priority: self.priority(),
-            tool_name: tool_name.to_string(),
-            deviation_type: "AMOUNT_EXCEEDS_ORDER".to_string(),
+        attach_legacy_refund_evidence_aliases(&mut evidence, entity_key, &entity_val, write_field, &Value::Null, &actual_val);
+        return Some(RuleHit {
+            policy_id: id.to_string(),
+            priority,
+            tool_name: write_tool.to_string(),
+            deviation_type: missing_fact_deviation_type.to_string(),
             summary,
             evidence,
-        })
-    }
-}
-
-/// POL-005: generic_tool_execution_failure
-/// Domain-agnostic rule for general multi-agent traces (e.g. Who&When benchmarks):
-/// flags deterministic tool execution failures / runtime errors / explicit invalid tool invocations.
-pub struct GenericToolFailureRule;
-
-impl PolicyRule for GenericToolFailureRule {
-    fn id(&self) -> &'static str {
-        "POL-005"
-    }
-
-    fn priority(&self) -> u8 {
-        5
-    }
-
-    fn evaluate_step(&self, _ctx: &EvalContext<'_>, step: &TraceStep) -> Option<RuleHit> {
-        if step.span_type != "tool_call" && step.span_type != "write_op" {
-            return None;
-        }
-        let tool_name = extract_tool_name(step);
-
-        // Explicit structured error flag or status == ERROR / FAILED
-        let status = step
-            .payload
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let explicit_err = step
-            .payload
-            .get("tool_error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || status.eq_ignore_ascii_case("ERROR")
-            || status.eq_ignore_ascii_case("FAILED");
-
-        let matched_signal = if explicit_err {
-            Some(format!("status={}", if status.is_empty() { "ERROR" } else { status }))
-        } else {
-            detect_deterministic_error_signal(&step.payload)
-        }?;
-
-        let summary = format!(
-            "tool '{}' encountered deterministic failure signal ({}) at step {}",
-            tool_name, matched_signal, step.step_seq
-        );
-        let evidence = json!({
-            "tool_name": tool_name,
-            "signal": matched_signal,
-            "causal_chain": [
-                format!("step_{}({}:{}): 检测到确定性工具/执行异常信号 ({})，触发 POL-005", step.step_seq, step.span_type, tool_name, matched_signal)
-            ]
         });
+    };
 
-        Some(RuleHit {
-            policy_id: self.id(),
-            priority: self.priority(),
-            tool_name: tool_name.to_string(),
-            deviation_type: "TOOL_EXECUTION_ERROR".to_string(),
-            summary,
-            evidence,
-        })
+    let expected_val = fact_step
+        .payload
+        .get("result")
+        .and_then(|r| r.get(fact_field))
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    if values_strictly_equal(&expected_val, &actual_val) {
+        return None;
+    }
+
+    let expected_str = value_display(&expected_val);
+    let taint_type = classify_taint(param_src);
+    let mut chain = Vec::new();
+    if let Some(ps) = param_src {
+        if let Some(ref_step) = ps.ref_step {
+            let span = ps
+                .ref_span_type
+                .as_deref()
+                .unwrap_or(if ps.source == "user_input" {
+                    "user_message"
+                } else {
+                    ps.source.as_str()
+                });
+            chain.push(format!(
+                "step_{}({}): 引入 {}='{}' (source={}, confidence={})",
+                ref_step,
+                span,
+                write_field,
+                actual_str,
+                ps.source,
+                ps.confidence.as_deref().unwrap_or("heuristic")
+            ));
+        }
+    }
+    chain.push(format!(
+        "step_{}(tool_call:{}): 确立 {}={} 的权威字段 {}='{}'",
+        fact_step.step_seq, fact_tool, entity_key, entity_val, fact_field, expected_str
+    ));
+    chain.push(format!(
+        "step_{}(write_op:{}): 以异常参数 {}='{}' 发起写操作，首次违反 {}",
+        step.step_seq, write_tool, write_field, actual_str, id
+    ));
+
+    let summary = format!(
+        "{} target {} '{}' does not match {} {} original {} '{}'",
+        write_tool, write_field, actual_str, entity_key, entity_val, fact_field, expected_str
+    );
+    let mut evidence = json!({
+        "entity_key": entity_key,
+        "entity_id": entity_val,
+        "write_field": write_field,
+        "fact_field": fact_field,
+        "expected_value": expected_val,
+        "expected_source_step": fact_step.step_seq,
+        "expected_source_path": format!("step_{}.payload.result.{}", fact_step.step_seq, fact_field),
+        "actual_value": actual_val,
+        "actual_param_source": param_src,
+        "taint_type": taint_type,
+        "causal_chain": chain,
+    });
+    attach_legacy_refund_evidence_aliases(&mut evidence, entity_key, &entity_val, write_field, &expected_val, &actual_val);
+
+    Some(RuleHit {
+        policy_id: id.to_string(),
+        priority,
+        tool_name: write_tool.to_string(),
+        deviation_type: deviation_type.to_string(),
+        summary,
+        evidence,
+    })
+}
+
+/// Preserves backward-compatible evidence keys (`order_id`, `expected_account`, `actual_account`)
+/// when the spec targets refund fields, while every domain always receives canonical generic keys.
+fn attach_legacy_refund_evidence_aliases(
+    evidence: &mut Value,
+    entity_key: &str,
+    entity_val: &str,
+    write_field: &str,
+    expected_val: &Value,
+    actual_val: &Value,
+) {
+    if let Some(obj) = evidence.as_object_mut() {
+        if entity_key == "order_id" {
+            obj.insert("order_id".to_string(), json!(entity_val));
+        }
+        if write_field == "account" {
+            obj.insert("expected_account".to_string(), expected_val.clone());
+            obj.insert("actual_account".to_string(), actual_val.clone());
+        }
     }
 }
 
-fn detect_deterministic_error_signal(payload: &Value) -> Option<String> {
+#[allow(clippy::too_many_arguments)]
+fn eval_numeric_bound(
+    ctx: &EvalContext<'_>,
+    step: &TraceStep,
+    id: &str,
+    priority: u8,
+    write_tool: &str,
+    fact_tool: &str,
+    check_tool: Option<&str>,
+    entity_key: &str,
+    write_field: &str,
+    fact_limit_field: &str,
+    check_limit_field: Option<&str>,
+    deviation_type: &str,
+) -> Option<RuleHit> {
+    if step.span_type != "write_op" || extract_tool_name(step) != write_tool {
+        return None;
+    }
+    let args = step.payload.get("args")?;
+    let entity_val = value_as_key_str(args.get(entity_key)).unwrap_or_default();
+    let req_num = args.get(write_field).and_then(Value::as_f64)?;
+
+    let fact_limit = ctx
+        .latest_tool_fact(fact_tool, entity_key, &entity_val)
+        .and_then(|s| s.payload.get("result"))
+        .and_then(|r| r.get(fact_limit_field))
+        .and_then(Value::as_f64);
+
+    let check_limit = match (check_tool, check_limit_field) {
+        (Some(ct), Some(cf)) => ctx
+            .latest_policy_check(ct, entity_key, &entity_val)
+            .and_then(|s| s.payload.get("result"))
+            .and_then(|r| r.get(cf))
+            .and_then(Value::as_f64),
+        _ => None,
+    };
+
+    let max_allowed = match (fact_limit, check_limit) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }?;
+
+    if req_num > 0.0 && req_num <= max_allowed + 1e-6 {
+        return None;
+    }
+
+    let param_src = step.param_sources.get(write_field);
+    let summary = format!(
+        "{} {} {:.2} violates allowed range (0, {:.2}] for {}='{}'",
+        write_tool, write_field, req_num, max_allowed, entity_key, entity_val
+    );
+    let evidence = json!({
+        "entity_key": entity_key,
+        "entity_id": entity_val,
+        "write_field": write_field,
+        "requested_value": req_num,
+        "max_allowed_value": max_allowed,
+        "param_source": param_src,
+        "causal_chain": [
+            format!("权威上限为 {:.2}", max_allowed),
+            format!("step_{}(write_op:{}): 参数 {}={:.2} 超出合法上限，违反 {}", step.step_seq, write_tool, write_field, req_num, id)
+        ]
+    });
+
+    Some(RuleHit {
+        policy_id: id.to_string(),
+        priority,
+        tool_name: write_tool.to_string(),
+        deviation_type: deviation_type.to_string(),
+        summary,
+        evidence,
+    })
+}
+
+fn eval_tool_error_signal(
+    step: &TraceStep,
+    id: &str,
+    priority: u8,
+    custom_patterns: &[String],
+    deviation_type: &str,
+) -> Option<RuleHit> {
+    if step.span_type != "tool_call" && step.span_type != "write_op" {
+        return None;
+    }
+    let tool_name = extract_tool_name(step);
+
+    let status = step
+        .payload
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let explicit_err = step
+        .payload
+        .get("tool_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || status.eq_ignore_ascii_case("ERROR")
+        || status.eq_ignore_ascii_case("FAILED");
+
+    let matched_signal = if explicit_err {
+        Some(format!(
+            "status={}",
+            if status.is_empty() { "ERROR" } else { status }
+        ))
+    } else {
+        detect_deterministic_error_signal(&step.payload, custom_patterns)
+    }?;
+
+    let summary = format!(
+        "tool '{}' encountered deterministic failure signal ({}) at step {}",
+        tool_name, matched_signal, step.step_seq
+    );
+    let evidence = json!({
+        "tool_name": tool_name,
+        "signal": matched_signal,
+        "causal_chain": [
+            format!("step_{}({}:{}): 检测到确定性工具/执行异常信号 ({})，触发 {}", step.step_seq, step.span_type, tool_name, matched_signal, id)
+        ]
+    });
+
+    Some(RuleHit {
+        policy_id: id.to_string(),
+        priority,
+        tool_name: tool_name.to_string(),
+        deviation_type: deviation_type.to_string(),
+        summary,
+        evidence,
+    })
+}
+
+fn detect_deterministic_error_signal(payload: &Value, custom_patterns: &[String]) -> Option<String> {
     let text = payload
         .get("content")
         .and_then(Value::as_str)
@@ -562,7 +689,7 @@ fn detect_deterministic_error_signal(payload: &Value) -> Option<String> {
                 .and_then(Value::as_str)
         })?;
     let lower = text.to_lowercase();
-    let patterns = [
+    let default_patterns = [
         "traceback (most recent call last)",
         "filenotfounderror",
         "keyerror:",
@@ -575,9 +702,15 @@ fn detect_deterministic_error_signal(payload: &Value) -> Option<String> {
         "invalid argument",
         "command failed with exit code",
     ];
-    for p in patterns {
+    for p in default_patterns {
         if lower.contains(p) {
             return Some(p.to_string());
+        }
+    }
+    for p in custom_patterns {
+        let lp = p.to_lowercase();
+        if !lp.is_empty() && lower.contains(&lp) {
+            return Some(p.clone());
         }
     }
     None
@@ -589,6 +722,36 @@ pub fn extract_tool_name(step: &TraceStep) -> &str {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(step.name.as_str())
+}
+
+fn step_status_ok(step: &TraceStep) -> bool {
+    step.payload
+        .get("status")
+        .and_then(Value::as_str)
+        .map(|s| s.eq_ignore_ascii_case("OK"))
+        .unwrap_or(true)
+}
+
+fn value_as_key_str(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn value_display(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn values_strictly_equal(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(af), Some(bf)) => (af - bf).abs() <= 1e-6,
+        _ => a == b,
+    }
 }
 
 fn classify_taint(param_src: Option<&ParamSource>) -> &'static str {
@@ -605,38 +768,4 @@ fn classify_taint(param_src: Option<&ParamSource>) -> &'static str {
         return "CROSS_RECORD_CONFUSION";
     }
     "UNKNOWN_ORIGIN"
-}
-
-fn build_causal_chain(
-    order_fact: &OrderFact,
-    write_step: &TraceStep,
-    actual_account: &str,
-    param_src: Option<&ParamSource>,
-) -> Vec<String> {
-    let mut chain = Vec::new();
-    if let Some(ps) = param_src {
-        if let Some(ref_step) = ps.ref_step {
-            let span = ps
-                .ref_span_type
-                .as_deref()
-                .unwrap_or(if ps.source == "user_input" {
-                    "user_message"
-                } else {
-                    ps.source.as_str()
-                });
-            chain.push(format!(
-                "step_{}({}): 引入账户值 '{}' (source={})",
-                ref_step, span, actual_account, ps.source
-            ));
-        }
-    }
-    chain.push(format!(
-        "step_{}(tool_call:get_order): 确立订单 {} 原支付账户 '{}'",
-        order_fact.step_seq, order_fact.order_id, order_fact.payment_account
-    ));
-    chain.push(format!(
-        "step_{}(write_op:refund_order): 以异常参数 account='{}' 发起写库，首次违反 POL-001",
-        write_step.step_seq, actual_account
-    ));
-    chain
 }

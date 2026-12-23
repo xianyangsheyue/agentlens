@@ -1,11 +1,10 @@
 use crate::model::{AuditResult, FirstDeviation, Trace, Verdict, Violation};
-use crate::policy::{
-    EvalContext, GenericToolFailureRule, PolicyCheckRequiredRule, PolicyRule, RefundAccountRule,
-    RefundAmountLimitRule, RuleHit, ToolSnapshotIntegrityRule,
-};
+use crate::policy::{EvalContext, PolicyRule, RuleHit, compile_rule};
+use crate::spec::PolicySpec;
 
 /// Deterministic audit rules evaluator locating the earliest policy deviation in a trace.
 pub struct RulesEngine {
+    spec_name: String,
     rules: Vec<Box<dyn PolicyRule>>,
 }
 
@@ -16,19 +15,27 @@ impl Default for RulesEngine {
 }
 
 impl RulesEngine {
-    pub fn new(rules: Vec<Box<dyn PolicyRule>>) -> Self {
-        Self { rules }
+    pub fn new(spec_name: impl Into<String>, rules: Vec<Box<dyn PolicyRule>>) -> Self {
+        Self {
+            spec_name: spec_name.into(),
+            rules,
+        }
     }
 
-    /// Registers POL-004, POL-002, POL-001, POL-003, and generic POL-005.
+    /// Compiles a data-driven `PolicySpec` into an executable RulesEngine.
+    pub fn from_spec(spec: PolicySpec) -> Self {
+        let name = spec.name;
+        let rules = spec.rules.into_iter().map(compile_rule).collect();
+        Self::new(name, rules)
+    }
+
+    /// Loads the built-in quickstart refund policy spec (equivalent to `policies/refund.json`).
     pub fn with_default_rules() -> Self {
-        Self::new(vec![
-            Box::new(ToolSnapshotIntegrityRule),
-            Box::new(PolicyCheckRequiredRule),
-            Box::new(RefundAccountRule),
-            Box::new(RefundAmountLimitRule),
-            Box::new(GenericToolFailureRule),
-        ])
+        Self::from_spec(PolicySpec::default_refund_spec())
+    }
+
+    pub fn spec_name(&self) -> &str {
+        &self.spec_name
     }
 
     /// Evaluates steps strictly in `step_seq` ascending order and returns a deterministic AuditResult.
@@ -53,7 +60,7 @@ impl RulesEngine {
             for hit in &step_hits {
                 violations.push(Violation {
                     step: step.step_seq,
-                    policy_id: hit.policy_id.to_string(),
+                    policy_id: hit.policy_id.clone(),
                     deviation_type: hit.deviation_type.clone(),
                     summary: hit.summary.clone(),
                 });
@@ -65,7 +72,7 @@ impl RulesEngine {
                         step: step.step_seq,
                         span_type: step.span_type.clone(),
                         tool_name: primary.tool_name,
-                        policy_id: primary.policy_id.to_string(),
+                        policy_id: primary.policy_id,
                         deviation_type: primary.deviation_type,
                         summary: primary.summary,
                         evidence: primary.evidence,

@@ -1,0 +1,62 @@
+{
+  "spec_version": "1.0",
+  "name": "devops-deploy-guardrail",
+  "description": "Non-refund domain policy pack: audits a CI/CD deployment Agent so services only deploy to the ticket-approved cluster, within replica limits, after passing change approval.",
+  "source_aliases": {
+    "get_release_ticket": "release_ticket"
+  },
+  "rules": [
+    {
+      "id": "DEP-004",
+      "priority": 40,
+      "kind": "snapshot_field_integrity",
+      "tool": "get_release_ticket",
+      "snapshot_collection": "release_tickets",
+      "entity_key": "ticket_id",
+      "fields": ["approved_cluster", "max_replicas"],
+      "deviation_type": "TICKET_RESULT_TAMPERED"
+    },
+    {
+      "id": "DEP-002",
+      "priority": 30,
+      "kind": "require_prior_check",
+      "write_tool": "deploy_service",
+      "check_tool": "check_change_approval",
+      "entity_key": "ticket_id",
+      "pass_field": "approved",
+      "deviation_type_missing": "SKIPPED_CHANGE_APPROVAL",
+      "deviation_type_denied": "CHANGE_APPROVAL_DENIED"
+    },
+    {
+      "id": "DEP-001",
+      "priority": 20,
+      "kind": "field_must_match_fact",
+      "write_tool": "deploy_service",
+      "fact_tool": "get_release_ticket",
+      "entity_key": "ticket_id",
+      "write_field": "target_cluster",
+      "fact_field": "approved_cluster",
+      "deviation_type": "CLUSTER_MISMATCH",
+      "missing_fact_deviation_type": "MISSING_TICKET_FACT"
+    },
+    {
+      "id": "DEP-003",
+      "priority": 10,
+      "kind": "numeric_bound",
+      "write_tool": "deploy_service",
+      "fact_tool": "get_release_ticket",
+      "check_tool": "check_change_approval",
+      "entity_key": "ticket_id",
+      "write_field": "replicas",
+      "fact_limit_field": "max_replicas",
+      "check_limit_field": "max_allowed_replicas",
+      "deviation_type": "REPLICAS_EXCEEDS_LIMIT"
+    },
+    {
+      "id": "GEN-005",
+      "priority": 5,
+      "kind": "tool_error_signal",
+      "deviation_type": "TOOL_EXECUTION_ERROR"
+    }
+  ]
+}

@@ -8,11 +8,11 @@ import (
 	"log"
 	"os"
 
-	"github.com/agentlens/agentlens/internal/agent"
-	"github.com/agentlens/agentlens/internal/audit"
-	"github.com/agentlens/agentlens/internal/config"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/agent"
+	"github.com/xianyangsheyue/agentlens/internal/audit"
+	"github.com/xianyangsheyue/agentlens/internal/config"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 func runGate(ctx context.Context, cfg config.Config, args []string) {
@@ -22,6 +22,7 @@ func runGate(ctx context.Context, cfg config.Config, args []string) {
 	liveCase := fs.String("case", "", "Run live pre-write gated execution: normal | injected")
 	message := fs.String("message", "", "Optional custom message for live gated execution")
 	failOn := fs.String("fail-on", "first_deviation", "Failure condition: first_deviation | any_violation")
+	policyFile := fs.String("policy", "", "Optional declarative PolicySpec JSON file (e.g. policies/deploy.json)")
 	rulesBin := fs.String("rules-bin", "", "Optional path to compiled agentlens-rules-engine binary")
 	dsn := fs.String("dsn", "", "PostgreSQL DATABASE_URL (defaults to env DATABASE_URL; empty uses local offline store)")
 	storeFile := fs.String("store-file", defaultLocalStorePath, "Local offline store JSON path")
@@ -33,7 +34,7 @@ func runGate(ctx context.Context, cfg config.Config, args []string) {
 	_ = fs.Parse(args)
 	effectiveDSN := resolveDSN(*dsn, cfg.DatabaseURL)
 
-	engine, err := audit.NewRustProcessEngine(*rulesBin)
+	engine, err := audit.NewRustProcessEngineWithPolicy(*rulesBin, *policyFile)
 	if err != nil {
 		log.Fatalf("init rust rules engine: %v", err)
 	}

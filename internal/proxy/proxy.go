@@ -9,19 +9,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agentlens/agentlens/internal/audit"
-	"github.com/agentlens/agentlens/internal/replay"
-	"github.com/agentlens/agentlens/internal/store"
-	"github.com/agentlens/agentlens/internal/trace"
+	"github.com/xianyangsheyue/agentlens/internal/audit"
+	"github.com/xianyangsheyue/agentlens/internal/replay"
+	"github.com/xianyangsheyue/agentlens/internal/store"
+	"github.com/xianyangsheyue/agentlens/internal/trace"
 )
 
 // Config configures the HTTP Tool Proxy middleware for auditing arbitrary external Agents.
 type Config struct {
-	UpstreamURL  string
-	EnableGate   bool
-	WriteTools   map[string]bool
-	PolicyTools  map[string]bool
-	HTTPTimeout  time.Duration
+	UpstreamURL   string
+	EnableGate    bool
+	WriteTools    map[string]bool
+	PolicyTools   map[string]bool
+	SourceAliases map[string]string
+	HTTPTimeout   time.Duration
 }
 
 // Server sits between any external Agent (Python/Node/Go/etc.) and its tool backend,
@@ -47,12 +48,16 @@ func NewServer(cfg Config, st store.Store, rec trace.Recorder, engine audit.Engi
 	if len(cfg.PolicyTools) == 0 {
 		cfg.PolicyTools = map[string]bool{"check_refund_policy": true}
 	}
+	tagger := trace.NewProvenanceTagger()
+	if len(cfg.SourceAliases) > 0 {
+		tagger = trace.NewProvenanceTaggerWithAliases(cfg.SourceAliases)
+	}
 	s := &Server{
 		cfg:      cfg,
 		store:    st,
 		recorder: rec,
 		engine:   engine,
-		tagger:   trace.NewProvenanceTagger(),
+		tagger:   tagger,
 		client:   &http.Client{Timeout: cfg.HTTPTimeout},
 		mux:      http.NewServeMux(),
 	}
